@@ -13,31 +13,26 @@
   节点 A    █████████████████▌    88   ● 0.45     ● 0.30     ● 0.92     ● 0
 ```
 
-## 安装和使用
+## 使用
 
-从源码安装需要 [Go](https://go.dev/dl/) 1.27.5 或更新的版本。
+复制一行命令到终端，自动下载最新版并运行，无需安装。
 
-**macOS 和 Linux** 在终端进入项目目录，编译并运行：
+**macOS 和 Linux**
 
 ```sh
-go build -o proxylap .
-./proxylap
+curl -fsSL https://github.com/LinusChen-yf/proxylap/releases/latest/download/run.sh | sh
 ```
 
-以后直接运行 `./proxylap` 即可。下文命令中的 `proxylap` 也可以写成 `./proxylap`。无需 sudo。
+**Windows**（PowerShell）
 
-Linux 上请用普通用户运行。通过 SSH 也能做浏览器测试，无需图形桌面。程序会查询默认浏览器，并在 `PATH` 里查找支持的浏览器。浏览器装在其他位置时，可以用 `PROXYLAP_BROWSER=/path/to/chrome ./proxylap` 指定可执行文件。没有浏览器时用 `./proxylap -no-browser`。
-
-**Windows** 在终端运行：
-
-```
-go install github.com/LinusChen-yf/proxylap@latest
-proxylap
+```powershell
+irm https://github.com/LinusChen-yf/proxylap/releases/latest/download/run.ps1 | iex
 ```
 
-按提示粘贴订阅链接，选好节点，按回车开始。默认测 Google、GitHub 和 YouTube。YouTube 测的是首页打开速度，不播放视频。测完用 ← → 切换「总览」和每个网站的数据，按 `q` 退出，结果会留在终端里。Windows 上也可以双击 `proxylap.exe` 运行。
+按提示粘贴订阅链接，选好节点，按回车开始。默认测 Google、GitHub 和 YouTube。YouTube 测的是首页打开速度，不播放视频。测完用 ← → 切换「总览」和每个网站的数据，按 `q` 退出，结果会留在终端里。再次运行同一行命令时，有新版本才会重新下载。
 
-- 支持 Chrome、Chromium、Edge、Brave 和 Vivaldi。优先用支持的默认浏览器，全程在后台运行。macOS 也会从 `/Applications` 和 `~/Applications` 查找。只有 Safari 时可以用 `./proxylap -no-browser`。
+- 支持 Chrome、Chromium、Edge、Brave 和 Vivaldi。优先用支持的默认浏览器，全程在后台运行。macOS 也会从 `/Applications` 和 `~/Applications` 查找。只有 Safari 时可以用 `-no-browser`。
+- Linux 上请用普通用户运行。通过 SSH 也能做浏览器测试，无需图形桌面。浏览器不在 `PATH` 里时，用环境变量 `PROXYLAP_BROWSER=/path/to/chrome` 指定可执行文件。
 - 不切换正在用的代理软件的节点，不改系统设置。下载订阅和内核时会读取代理环境变量。Linux 支持 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。macOS 也支持系统设置里的手动 HTTP、HTTPS 和 SOCKS 代理。
 - 测试流量优先从物理网卡出去。如果提示找不到物理网卡，正在使用的 TUN 可能影响结果。
 - 订阅链接和节点密码不写进硬盘。例外是 `vless://` 这类通用链接的订阅，要写成临时文件交给 mihomo 解析，测完删除。
@@ -56,6 +51,8 @@ proxylap
 - macOS 使用 `~/Library/Caches/proxylap`。
 - Windows 使用 `%LOCALAPPDATA%\proxylap`。
 
+用一行命令运行时，proxylap 自己也放在这个文件夹里。Windows 上放在 `%TEMP%\proxylap-run`，不想要了直接删除。
+
 ## 选项
 
 ```
@@ -67,4 +64,28 @@ proxylap [选项] [订阅链接]
 -no-browser       不用浏览器，只下载网页本身。分数不能和浏览器测的比
 -json 结果.json   把结果另存成文件
 -y                不提问，全部用默认选项
+```
+
+用一行命令运行时，选项这样写：
+
+```sh
+curl -fsSL https://github.com/LinusChen-yf/proxylap/releases/latest/download/run.sh | sh -s -- -rounds 10
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/LinusChen-yf/proxylap/releases/latest/download/run.ps1))) -rounds 10
+```
+
+## 其他安装方式
+
+- 从 [Releases](https://github.com/LinusChen-yf/proxylap/releases/latest) 下载对应系统的程序。Windows 上可以双击运行。macOS 和 Linux 上要先 `chmod +x`。
+- 装了 [Go](https://go.dev/dl/) 1.27.5 或更新的版本时，用 `go install github.com/LinusChen-yf/proxylap@latest` 安装，或者在项目目录用 `go build -o proxylap .` 编译。
+
+## 发布新版本
+
+推送 `v1.2.3` 这样的标签后，GitHub Actions 会跑测试、编译全部平台并发布：
+
+```sh
+git tag v1.2.3
+git push origin v1.2.3
 ```

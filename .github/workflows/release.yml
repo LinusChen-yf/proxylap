@@ -1,0 +1,85 @@
+# 推送 v1.2.3 这样的标签时，测试通过后编译全部平台并发布。平时的提交只跑测试。
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      DIST: ${{ github.workspace }}/../dist # 放在仓库外面，否则版本号会带上 +dirty
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: 编译
+        env:
+          CGO_ENABLED: 0
+        run: |
+          for os in darwin linux windows; do
+            for arch in amd64 arm64; do
+              suffix=; [ "$os" = windows ] && suffix=.exe
+              GOOS=$os GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "$DIST/proxylap-$os-$arch$suffix" .
+            done
+          done
+          (cd "$DIST" && sha256sum proxylap-* | tee checksums.txt)
+          cp run.sh run.ps1 "$DIST"
+      - name: 核对版本号
+        run: |
+          out=$("$DIST/proxylap-linux-amd64" version)
+          echo "$out"
+          [[ $out == "proxylap ${GITHUB_REF_NAME}（"* ]]
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "$DIST"/*
+
+  # 发布后在每个系统上跑一遍 README 里的命令
+  try:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      URL: https://github.com/${{ github.repository }}/releases/latest/download
+    steps:
+      - if: runner.os != 'Windows'
+        run: |
+          out=$(curl -fsSL "$URL/run.sh" | sh -s -- version)
+          echo "$out"
+          [[ $out == "proxylap ${GITHUB_REF_NAME}（"* ]]
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $out = & ([scriptblock]::Create((irm "$env:URL/run.ps1"))) version
+          $out
+          if ("$out" -notlike "proxylap $env:GITHUB_REF_NAME*") { exit 1 }
