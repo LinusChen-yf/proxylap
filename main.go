@@ -1,0 +1,223 @@
+// proxylap 用真实的浏览器，经订阅里的每个节点打开网页，给节点打分。
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/term"
+)
+
+// web 用来下载订阅和内核，跟着系统代理走。
+var web = &http.Client{Transport: &http.Transport{Proxy: systemProxy, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second,
+	DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext}}
+
+const usage = `proxylap：用真实的浏览器测每个节点打开网页的速度
+
+  proxylap                 按提示输入订阅链接，开始测试
+  proxylap [选项] 订阅链接
+  proxylap clean           删除下载过的内核
+  proxylap version         显示版本
+
+选项：
+`
+
+type options struct {
+	link, filter, json string
+	rounds             int
+	urls               []string
+	yes, plain         bool
+}
+
+func main() {
+	err := run()
+	if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
+		return
+	}
+	if err != nil {
+		lipgloss.Fprintln(os.Stderr, "\n"+paint(red, "出错了：")+err.Error())
+	}
+	if ownConsole() { // 双击打开的，程序一结束窗口就没了
+		fmt.Print("\n按回车关闭窗口")
+		fmt.Scanln()
+	}
+	if err != nil {
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	o := parseOptions()
+	screen := term.IsTerminal(os.Stdout.Fd())
+	asking := screen && term.IsTerminal(os.Stdin.Fd())
+	pickColors(!asking || lipgloss.HasDarkBackground(os.Stdin, os.Stdout))
+	switch flag.Arg(0) {
+	case "clean":
+		return clean()
+	case "version":
+		printVersion()
+		return nil
+	}
+	asking = asking && !o.yes
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := tieChildren(); err != nil {
+		return fmt.Errorf("系统不允许管理子进程：%w", err)
+	}
+	if o.link == "" {
+		if !asking {
+			return errors.New("请在命令后面写上订阅链接")
+		}
+		if err := o.ask(ctx); err != nil {
+			return err
+		}
+	}
+	sites, err := o.sites()
+	if err != nil {
+		return err
+	}
+
+	home, err := workDir()
+	if err != nil {
+		return err
+	}
+	coreCtx, stopCores := context.WithCancel(ctx)
+	defer func() { // 内核全部退出后才删得掉
+		stopCores()
+		running.Wait()
+		removeAll(home)
+	}()
+	sub, err := loadNodes(ctx, home, strings.TrimSpace(o.link))
+	if err != nil {
+		return err
+	}
+	b := &bench{sites: sites, rounds: o.rounds, nodes: pick(sub.nodes, o.filter)}
+	if err := count(b.nodes); err != nil {
+		return err
+	}
+	if !o.plain {
+		if b.browser, err = openBrowser(ctx, home, sites, asking); err != nil {
+			return err
+		}
+	}
+	if asking {
+		if err := choose(ctx, b); err != nil {
+			return err
+		}
+	}
+	if err := prepareCores(ctx, b.nodes, asking, o.yes); err != nil {
+		return err
+	}
+	if err := startNodes(coreCtx, home, sub, b.nodes); err != nil {
+		return err
+	}
+	if err := watch(ctx, b, screen); err != nil {
+		return err
+	}
+	r := b.report()
+	if len(r.Rows) == 0 {
+		for _, n := range r.Skipped {
+			fmt.Println("没测 " + n.Name + "：" + n.Skip)
+		}
+		return errors.New("没有测到结果")
+	}
+	if o.json != "" {
+		if err := r.save(o.json); err != nil {
+			return err
+		}
+	}
+	return r.show(asking)
+}
+
+func parseOptions() *options {
+	o := &options{}
+	flag.IntVar(&o.rounds, "rounds", 5, "测几`轮`")
+	flag.StringVar(&o.filter, "node", "", "只测名字里带这个`字`的节点")
+	flag.Func("url", "另外测这个`网址`，可以写多次", func(s string) error { o.urls = append(o.urls, s); return nil })
+	flag.StringVar(&o.json, "json", "", "把结果另存成这个 JSON `文件`")
+	flag.BoolVar(&o.plain, "no-browser", false, "不用浏览器，只做请求测试")
+	flag.BoolVar(&o.yes, "y", false, "不提问，全部用默认选项")
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
+	flag.Parse()
+	o.link = flag.Arg(0)
+	o.rounds = max(1, min(50, o.rounds))
+	return o
+}
+
+// ask 问订阅链接和要加测的网站。
+func (o *options) ask(ctx context.Context) error {
+	lipgloss.Println("\n  " + bold(paint(accent, "proxylap")) + paint(dim, "  用真实的浏览器测每个节点打开网页的速度") + "\n")
+	more := ""
+	err := ask(ctx, huh.NewInput().Title("订阅链接").Description("只用来取节点，不会保存").Value(&o.link).Validate(func(s string) error {
+		if s = strings.TrimSpace(s); !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
+			return errors.New("要以 http:// 或 https:// 开头")
+		}
+		return nil
+	}), huh.NewInput().Title("还要测别的网站吗").Description("默认测 Google 和 GitHub。要加就写网址，用空格隔开；不加直接回车").Value(&more).Validate(func(s string) error {
+		for _, u := range strings.Fields(s) {
+			if _, err := parseSite(u); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	o.urls = append(o.urls, strings.Fields(more)...)
+	return err
+}
+
+// sites 是默认的网站加上用户自己加的，去掉重复的。
+func (o *options) sites() ([]site, error) {
+	sites := slices.Clone(defaultSites)
+	for _, u := range o.urls {
+		s, err := parseSite(u)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(sites, func(x site) bool { return x.URL == s.URL }) {
+			sites = append(sites, s)
+		}
+	}
+	return sites, nil
+}
+
+func clean() error {
+	if err := os.RemoveAll(cacheDir()); err != nil {
+		return err
+	}
+	fmt.Println("已删除 " + cacheDir())
+	return nil
+}
+
+func printVersion() {
+	v := "开发版"
+	if i, ok := debug.ReadBuildInfo(); ok && strings.HasPrefix(i.Main.Version, "v") {
+		v = i.Main.Version
+	}
+	fmt.Printf("proxylap %s（mihomo %s，yamabiko %s）\n", v, mihomoVersion, yamabikoVersion)
+}
+
+// workDir 建这次用的临时文件夹，顺便删掉以前没来得及删的。
+func workDir() (string, error) {
+	old, _ := filepath.Glob(filepath.Join(os.TempDir(), "proxylap-*"))
+	for _, d := range old {
+		if pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "proxylap-")); err == nil && !processAlive(pid) {
+			os.RemoveAll(d)
+		}
+	}
+	d := filepath.Join(os.TempDir(), "proxylap-"+strconv.Itoa(os.Getpid()))
+	return d, os.MkdirAll(d, 0o700)
+}
