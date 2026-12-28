@@ -45,7 +45,7 @@ proxies:
 		t.Fatalf("节点是 %s", got)
 	}
 	// 原样写回去：short-id 不能被当成数字改掉
-	out, _ := yaml.Marshal(renamed(*s.nodes[1].raw, map[string]string{"节点甲": "n1"}))
+	out, _ := yaml.Marshal(renamed(*s.nodes[1].raw, "n1", ""))
 	if !strings.Contains(string(out), "short-id: 0123") || !strings.Contains(string(out), "name: n1") {
 		t.Fatalf("写回的配置不对：%s", out)
 	}
@@ -101,8 +101,8 @@ func TestScore(t *testing.T) {
 	if s := summarize([]sample{good, good}); s.Score < 99.9 || s.Failed != 0 {
 		t.Errorf("满分的节点得了 %+v", s)
 	}
-	// 一半首次打不开：首次平均 10.15 秒是 0 分，最慢是 0 分，只剩再次打开的 25 分
-	if s := summarize([]sample{good, bad}); s.Score < 24.9 || s.Score > 25.1 || s.Failed != 1 || s.Slowest != limit || s.First != .3 {
+	// 一半首次打不开：首次平均 10.15 秒是 0 分，再次打开是满的 25 分，偏慢时 17.9 秒还有不到 1 分
+	if s := summarize([]sample{good, bad}); s.Score < 25.5 || s.Score > 26 || s.Failed != 1 || s.Slowest != limit || s.First != .3 {
 		t.Errorf("有失败的节点得了 %+v", s)
 	}
 	if s := summarize([]sample{{load{}, load{}}}); s.Score != 0 || s.Failed != 2 {

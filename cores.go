@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,13 +15,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
-const mihomoVersion, yamabikoVersion = "1.19.36", "312.25"
-
-// core 是一个按需下载的内核。版本和校验值写死在这里，换版本时一起改。
+// core 是一个按需下载的内核。版本和校验值写死在 cores_table.go，用 go run update_cores.go 更新。
 type core struct {
 	name, version, url, sha256 string
 	megabytes                  int
@@ -43,38 +43,71 @@ func (c core) ready() bool {
 	return err == nil
 }
 
-// get 下载内核，校验后放进缓存文件夹。progress 收到 0 到 1。
+// stall 是下载时最多等多久没有新数据。
+var stall = 20 * time.Second
+
+// get 下载内核，校验后放进缓存文件夹。断了会接着下，最多试三次。progress 收到 0 到 1。
 func (c core) get(ctx context.Context, progress func(float64)) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", c.url, nil)
-	if err != nil {
-		return err
+	var body bytes.Buffer
+	var err error
+	for try := range 3 {
+		if pause(ctx, time.Duration(try)*time.Second); ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err = c.download(ctx, &body, progress); err == nil {
+			break
+		}
 	}
-	resp, err := web.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 %s 失败：%w", c.name, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("下载 %s 失败：服务器返回 %d", c.name, resp.StatusCode)
-	}
-	var body bytes.Buffer
-	chunk := make([]byte, 128<<10)
-	for {
-		n, err := resp.Body.Read(chunk)
-		body.Write(chunk[:n])
-		if resp.ContentLength > 0 {
-			progress(float64(body.Len()) / float64(resp.ContentLength))
-		}
-		if err == io.EOF {
-			break
-		} else if err != nil {
-			return fmt.Errorf("下载 %s 中断：%w", c.name, err)
-		}
 	}
 	if sum := sha256.Sum256(body.Bytes()); hex.EncodeToString(sum[:]) != c.sha256 {
 		return fmt.Errorf("%s 的校验值对不上，没有使用这个文件", c.name)
 	}
 	return c.unpack(body.Bytes())
+}
+
+// download 把内核接在 body 已有的内容后面。
+func (c core) download(ctx context.Context, body *bytes.Buffer, progress func(float64)) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", c.url, nil)
+	if err != nil {
+		return err
+	}
+	if body.Len() > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", body.Len()))
+	}
+	resp, err := web.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == 206 && strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", body.Len())):
+	case resp.StatusCode == 200:
+		body.Reset() // 服务器不支持接着下
+	default:
+		body.Reset()
+		return fmt.Errorf("服务器返回 %d", resp.StatusCode)
+	}
+	total := float64(body.Len()) + float64(resp.ContentLength)
+	timer := time.AfterFunc(stall, func() { cancel(errors.New("太久没有收到数据")) })
+	defer timer.Stop()
+	chunk := make([]byte, 128<<10)
+	for {
+		n, err := resp.Body.Read(chunk)
+		timer.Reset(stall)
+		body.Write(chunk[:n])
+		if resp.ContentLength > 0 {
+			progress(float64(body.Len()) / total)
+		}
+		if err == io.EOF {
+			return nil
+		} else if err != nil {
+			return cmp.Or(context.Cause(ctx), err)
+		}
+	}
 }
 
 // install 只在写完、能执行之后才让其他进程看到这个内核。
@@ -93,7 +126,17 @@ func (c core) install(r io.Reader) error {
 	if err = errors.Join(err, w.Close()); err != nil {
 		return err
 	}
-	return os.Rename(w.Name(), c.exe())
+	if err := os.Rename(w.Name(), c.exe()); err != nil {
+		return err
+	}
+	// 新的能用了，删掉以前的版本
+	old, _ := filepath.Glob(filepath.Join(cacheDir(), c.name+"-*"+cacheSuffix))
+	for _, d := range old {
+		if d != filepath.Dir(c.exe()) {
+			os.RemoveAll(d)
+		}
+	}
+	return nil
 }
 
 // output 收集内核的输出，出错时用。

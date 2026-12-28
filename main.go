@@ -39,10 +39,11 @@ const usage = `proxylap：用真实的浏览器测每个节点打开网页的速
 `
 
 type options struct {
+	command            string // clean 或 version
 	link, filter, json string
 	rounds             int
 	urls               []string
-	yes, plain         bool
+	yes, plain, all    bool
 }
 
 func main() {
@@ -63,11 +64,14 @@ func main() {
 }
 
 func run() error {
-	o := parseOptions()
+	o, err := parseOptions(os.Args[1:])
 	screen := term.IsTerminal(os.Stdout.Fd())
 	asking := screen && term.IsTerminal(os.Stdin.Fd())
 	pickColors(!asking || lipgloss.HasDarkBackground(os.Stdin, os.Stdout))
-	if flag.Arg(0) == "version" {
+	if err != nil {
+		return err
+	}
+	if o.command == "version" {
 		printVersion()
 		return nil
 	}
@@ -77,7 +81,7 @@ func run() error {
 			return errors.New("请将 XDG_CACHE_HOME 或 HOME 设为当前用户的绝对路径")
 		}
 	}
-	if flag.Arg(0) == "clean" {
+	if o.command == "clean" {
 		return clean()
 	}
 	if mihomoCore.url == "" || yamabikoCore.url == "" {
@@ -85,6 +89,11 @@ func run() error {
 	}
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 && !o.plain {
 		return errors.New("请用普通用户运行浏览器测试，或加上 -no-browser 只做请求测试")
+	}
+	if o.json != "" {
+		if err := canSave(o.json); err != nil {
+			return err
+		}
 	}
 	asking = asking && !o.yes
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
@@ -119,7 +128,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	b := &bench{sites: sites, rounds: o.rounds, nodes: pick(sub.nodes, o.filter)}
+	b := &bench{sites: sites, rounds: o.rounds, full: o.all, nodes: pick(sub.nodes, o.filter)}
 	if err := count(b.nodes); err != nil {
 		return err
 	}
@@ -152,27 +161,39 @@ func run() error {
 		}
 		return errors.New("没有测到结果")
 	}
+	var saved error
 	if o.json != "" {
-		if err := r.save(o.json); err != nil {
-			return err
-		}
+		saved = r.save(o.json)
 	}
-	return r.show(ctx, asking)
+	return errors.Join(r.show(ctx, asking), saved) // 存不了文件，也要让用户看到结果
 }
 
-func parseOptions() *options {
+func parseOptions(args []string) (*options, error) {
 	o := &options{}
-	flag.IntVar(&o.rounds, "rounds", 5, "测几`轮`")
-	flag.StringVar(&o.filter, "node", "", "只测名字里带这个`字`的节点")
-	flag.Func("url", "另外测这个`网址`，可以写多次", func(s string) error { o.urls = append(o.urls, s); return nil })
-	flag.StringVar(&o.json, "json", "", "把结果另存成这个 JSON `文件`")
-	flag.BoolVar(&o.plain, "no-browser", false, "不用浏览器，只做请求测试")
-	flag.BoolVar(&o.yes, "y", false, "不提问，全部用默认选项")
-	flag.Usage = func() { fmt.Fprint(os.Stderr, usage); flag.PrintDefaults() }
-	flag.Parse()
-	o.link = flag.Arg(0)
+	f := flag.NewFlagSet("proxylap", flag.ExitOnError)
+	f.IntVar(&o.rounds, "rounds", 5, "测几`轮`")
+	f.BoolVar(&o.all, "all", false, fmt.Sprintf("每个节点都测满。不加时，节点超过 %d 个就先测 %d 轮，再只测前 %d 名", finalists, trial, finalists))
+	f.StringVar(&o.filter, "node", "", "只测名字里带这个`字`的节点")
+	f.Func("url", "另外测这个`网址`，可以写多次", func(s string) error { o.urls = append(o.urls, s); return nil })
+	f.StringVar(&o.json, "json", "", "把结果另存成这个 JSON `文件`")
+	f.BoolVar(&o.plain, "no-browser", false, "不用浏览器，只做请求测试")
+	f.BoolVar(&o.yes, "y", false, "不提问，全部用默认选项")
+	f.Usage = func() { fmt.Fprint(os.Stderr, usage); f.PrintDefaults() }
+	// flag 遇到第一个不是选项的词就停下。接着解析，不然写在链接后面的选项会被悄悄忽略
+	var words []string
+	for f.Parse(args); f.NArg() > 0; f.Parse(args) {
+		words, args = append(words, f.Arg(0)), f.Args()[1:]
+	}
 	o.rounds = max(1, min(50, o.rounds))
-	return o
+	switch {
+	case len(words) > 1:
+		return o, fmt.Errorf("只能写一个订阅链接，不认识后面的 %s", words[1])
+	case len(words) == 1 && (words[0] == "clean" || words[0] == "version"):
+		o.command = words[0]
+	case len(words) == 1:
+		o.link = words[0]
+	}
+	return o, nil
 }
 
 // ask 问订阅链接和要加测的网站。

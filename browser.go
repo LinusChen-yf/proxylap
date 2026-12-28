@@ -26,6 +26,7 @@ type browser struct {
 	name  string
 	dir   string // 临时文件夹
 	hosts *hostList
+	extra []string // 测试时另加的启动参数
 }
 
 // discover 打开一遍网页，收集它们用到的域名。这一次让浏览器走 SOCKS5，什么域名都能加载。
@@ -73,6 +74,7 @@ func (b *browser) session(ctx context.Context, n *node, urls []string, network [
 	} else if runtime.GOOS == "linux" {
 		network = append(network, "--password-store=basic") // 无桌面的机器也能用临时资料
 	}
+	network = append(network, b.extra...)
 	cmd := exec.CommandContext(ctx, b.exe, append(network, "--headless=new", "--user-data-dir="+dir, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
 		"--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--mute-audio", "--window-size=1400,900", "--lang=en-US", noPreconnect, "about:blank")...)
 	cmd.SysProcAttr = childAttrs()

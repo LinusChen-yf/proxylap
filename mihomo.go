@@ -127,6 +127,7 @@ func listLinks(ctx context.Context, home string, links []byte) ([]*node, error) 
 			for _, p := range r.Proxies {
 				nodes = append(nodes, &node{Name: p.Name, Kind: strings.ToLower(p.Type), server: p.Name})
 			}
+			fillServers(nodes, links)
 			return nodes, nil
 		}
 		pause(ctx, 200*time.Millisecond)
@@ -138,6 +139,83 @@ func linkProvider() object {
 	return object{"links": object{"type": "file", "path": "./links.txt", "health-check": object{"enable": false}}}
 }
 
+// layout 把节点排进一份 mihomo 配置：要测的节点，加上它们要经过的中转。
+// 配置里用内部的名字，原来的名字可能重复。
+type layout struct {
+	sub     *subscription
+	nodes   []*node // 和 proxies 一一对应
+	proxies []yaml.Node
+	groups  []object
+	names   map[*node]string // 空的表示正在加，再遇到就是绕回了自己
+	grouped map[string]string
+}
+
+// add 写进一个节点，返回它在配置里的名字。它或者它的中转用不了时返回 false。
+func (l *layout) add(n *node) (string, bool) {
+	if as, ok := l.names[n]; ok {
+		return as, as != ""
+	}
+	if n.Skip != "" {
+		return "", false
+	}
+	l.names[n] = ""
+	via := ""
+	if n.via != "" {
+		var ok bool
+		if via, ok = l.target(n.via); !ok {
+			delete(l.names, n)
+			return "", false
+		}
+	}
+	as := "n" + strconv.Itoa(len(l.nodes))
+	l.names[n] = as
+	l.nodes, l.proxies = append(l.nodes, n), append(l.proxies, renamed(*n.raw, as, via))
+	return as, true
+}
+
+// target 写进一个中转，可以是节点，也可以是分组。
+func (l *layout) target(name string) (string, bool) {
+	if n := l.sub.proxies[name]; n != nil {
+		return l.add(n)
+	}
+	if as, ok := l.grouped[name]; ok {
+		return as, as != ""
+	}
+	g := l.sub.groups[name]
+	if g == nil {
+		return name, name == "DIRECT"
+	}
+	for _, k := range []string{"use", "include-all", "include-all-proxies", "include-all-providers"} {
+		if g[k] != nil && g[k] != false { // 成员不是直接列出来的，这里还原不了
+			return "", false
+		}
+	}
+	l.grouped[name] = ""
+	c := object{}
+	for _, k := range []string{"type", "url", "interval", "tolerance", "lazy", "strategy", "expected-status"} {
+		if g[k] != nil {
+			c[k] = g[k]
+		}
+	}
+	var members []string
+	list, _ := g["proxies"].([]any)
+	for _, x := range list {
+		if s, ok := x.(string); ok {
+			if as, ok := l.target(s); ok {
+				members = append(members, as)
+			}
+		}
+	}
+	if len(members) == 0 {
+		delete(l.grouped, name)
+		return "", false
+	}
+	as := "g" + strconv.Itoa(len(l.groups))
+	c["name"], c["proxies"] = as, members
+	l.grouped[name], l.groups = as, append(l.groups, c)
+	return as, true
+}
+
 // startMihomo 用一个 mihomo 带起所有普通节点，每个节点一个 SOCKS5 端口。
 // 有问题的节点会让整份配置失效，所以按它报的序号去掉再试。
 func startMihomo(ctx context.Context, home string, card nic, sub *subscription, nodes []*node) error {
@@ -146,26 +224,23 @@ func startMihomo(ctx context.Context, home string, card nic, sub *subscription, 
 			return err
 		}
 	}
-	alias := map[string]string{}
-	for i, n := range nodes {
-		alias[n.Name] = fmt.Sprintf("n%d", i)
-	}
 	for try := 0; ; try++ {
-		var raw []*node
-		var proxies []yaml.Node
-		var groups, listeners []object
+		l := &layout{sub: sub, names: map[*node]string{}, grouped: map[string]string{}}
+		var links, listeners []object
 		var use []*node
+		var entries []string // 和 use 一一对应，是它们在配置里的名字
 		for _, n := range nodes {
 			if n.Skip != "" {
 				continue
 			}
-			use = append(use, n)
-			if n.raw != nil {
-				raw = append(raw, n)
-				proxies = append(proxies, renamed(*n.raw, alias))
-			} else {
-				groups = append(groups, object{"name": alias[n.Name], "type": "select", "use": []string{"links"}, "filter": "^" + regexp.QuoteMeta(n.Name) + "$"})
+			as, ok := "l"+strconv.Itoa(len(links)), true
+			if n.raw == nil {
+				links = append(links, object{"name": as, "type": "select", "use": []string{"links"}, "filter": "^" + regexp.QuoteMeta(n.Name) + "$"})
+			} else if as, ok = l.add(n); !ok {
+				n.Skip = "它要经过的中转「" + n.via + "」用不了"
+				continue
 			}
+			use, entries = append(use, n), append(entries, as)
 		}
 		if len(use) == 0 {
 			return nil
@@ -176,12 +251,12 @@ func startMihomo(ctx context.Context, home string, card nic, sub *subscription, 
 		}
 		for i, n := range use {
 			n.addr = local(ports[i])
-			listeners = append(listeners, object{"name": "in" + strconv.Itoa(i), "type": "socks", "listen": "127.0.0.1", "port": ports[i], "udp": true, "proxy": alias[n.Name]})
+			listeners = append(listeners, object{"name": "in" + strconv.Itoa(i), "type": "socks", "listen": "127.0.0.1", "port": ports[i], "udp": true, "proxy": entries[i]})
 		}
 		conf := mihomoConfig(card, sub.dns)
-		conf["proxies"], conf["listeners"] = proxies, listeners
-		if len(groups) > 0 {
-			conf["proxy-groups"], conf["proxy-providers"] = groups, linkProvider()
+		conf["proxies"], conf["listeners"], conf["proxy-groups"] = l.proxies, listeners, append(l.groups, links...)
+		if len(links) > 0 {
+			conf["proxy-providers"] = linkProvider()
 		}
 		attempt, stop := context.WithCancel(ctx)
 		out, err := runMihomo(attempt, home, conf, ports)
@@ -202,22 +277,23 @@ func startMihomo(ctx context.Context, home string, card nic, sub *subscription, 
 		if m == nil {
 			return fmt.Errorf("mihomo 没有正常启动：%w\n%s", err, errorLines(out))
 		}
-		if i, _ := strconv.Atoi(m[1]); i < len(raw) {
-			raw[i].Skip = "mihomo 不接受这个节点的配置"
+		if i, _ := strconv.Atoi(m[1]); i < len(l.nodes) {
+			l.nodes[i].Skip = "mihomo 不接受这个节点的配置"
 		} else {
 			return fmt.Errorf("mihomo 没有正常启动：%w", err)
 		}
 	}
 }
 
-// renamed 把节点改成内部的名字；经别的节点中转的（dialer-proxy）也跟着改。
-func renamed(p yaml.Node, alias map[string]string) yaml.Node {
+// renamed 把节点改成内部的名字；经别的节点中转的，中转也换成内部的名字。
+func renamed(p yaml.Node, name, via string) yaml.Node {
 	p.Content = append([]*yaml.Node(nil), p.Content...)
 	for i := 0; i+1 < len(p.Content); i += 2 {
-		if k := p.Content[i].Value; k == "name" || k == "dialer-proxy" {
-			if a := alias[p.Content[i+1].Value]; a != "" {
-				p.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: a}
-			}
+		switch k := p.Content[i].Value; {
+		case k == "name":
+			p.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}
+		case k == "dialer-proxy" && via != "":
+			p.Content[i+1] = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: via}
 		}
 	}
 	return p

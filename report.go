@@ -28,6 +28,7 @@ type row struct {
 type report struct {
 	At      time.Time
 	Rounds  int
+	Cut     bool   // 只有前几名测满了全部轮数
 	Browser string // 空的表示只做了请求测试
 	Sites   []site
 	Rows    []row // 按综合评分排好
@@ -39,7 +40,7 @@ type report struct {
 func (b *bench) report() report {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	r := report{At: b.at, Sites: b.sites, MB: float64(b.bytes.Load()) / 1e6}
+	r := report{At: b.at, Cut: b.cut, Sites: b.sites, MB: float64(b.bytes.Load()) / 1e6}
 	if b.browser != nil {
 		r.Browser = b.browser.name
 	}
@@ -54,13 +55,11 @@ func (b *bench) report() report {
 			r.Skipped = append(r.Skipped, n)
 			continue
 		}
-		x := row{Node: n, raw: s}
 		for _, l := range s {
-			st := summarize(l)
 			r.Rounds = max(r.Rounds, len(l)) // 提前结束时比原定的少
-			x.Sites = append(x.Sites, st)
-			x.Score += st.Score / float64(len(s))
 		}
+		x := row{Node: n, raw: s}
+		x.Sites, x.Score = overall(s)
 		r.Rows = append(r.Rows, x)
 	}
 	slices.SortStableFunc(r.Rows, func(a, b row) int { return cmp.Compare(b.Score, a.Score) })
@@ -68,7 +67,7 @@ func (b *bench) report() report {
 }
 
 // save 把结果写成 JSON，带着每一次打开的数据。
-func (r report) save(file string) error {
+func (r report) save(file string) (err error) {
 	type siteJSON struct {
 		Name string `json:"name"`
 		URL  string `json:"url"`
@@ -93,11 +92,30 @@ func (r report) save(file string) error {
 	for _, n := range r.Skipped {
 		skipped[n.Name] = n.Skip
 	}
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("结果没有存成文件：%w", err)
+		}
+	}()
 	b, err := json.MarshalIndent(object{"at": r.At.Format(time.RFC3339), "rounds": r.Rounds, "browser": r.Browser, "megabytes": r.MB, "nodes": nodes, "skipped": skipped}, "", "  ")
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(file, b, 0o644)
+}
+
+// canSave 在开测之前确认结果存得进这个文件，不改动已有的内容。
+func canSave(file string) error {
+	_, missing := os.Lstat(file)
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE, 0o644)
+	if err != nil {
+		return fmt.Errorf("结果存不进这个文件：%w", err)
+	}
+	f.Close()
+	if missing != nil {
+		os.Remove(file)
+	}
+	return nil
 }
 
 // table 的第一行是表头，后面一行一个节点。tab 是 0 时为总览，后面每个网站一个。
@@ -180,6 +198,9 @@ func (r report) notes(tab, width int) []string {
 			how = "只做请求测试，分数不能和浏览器测的比"
 		}
 		add(dim, fmt.Sprintf("%s · %d 轮 · %s · 用了 %.0f MB", r.At.Format("2006-01-02 15:04"), r.Rounds, how, r.MB))
+		if r.Cut {
+			add(dim, fmt.Sprintf("节点多，全部测了 %d 轮之后，只有当时的前 %d 名继续测。加上 -all 可以全部测满", trial, finalists))
+		}
 		for _, n := range r.Skipped {
 			add(dim, "没测 "+n.Name+"："+n.Skip)
 		}

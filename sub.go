@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ type node struct {
 	Skip string // 不测的原因
 
 	raw     *yaml.Node
+	via     string // 要经过的中转（dialer-proxy），节点或分组原来的名字
 	tsubasa *url.URL
 	server  string // 同一台服务器的节点不同时测
 
@@ -34,6 +36,10 @@ type subscription struct {
 	nodes []*node
 	links []byte         // 通用链接的原文，交给 mihomo 解析
 	dns   map[string]any // 订阅自带的、解析节点域名用的 DNS
+
+	// 全部节点和分组，按原来的名字找。没选中的节点也可能是别人的中转
+	proxies map[string]*node
+	groups  map[string]object
 }
 
 // usesFakeTCP 说明这个节点只能用伪装 TCP 连。
@@ -125,23 +131,38 @@ func parse(body []byte) (*subscription, error) {
 		return nil, errors.New("订阅是空的")
 	}
 	if !strings.Contains(text, "://") {
-		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
-			if b, err := enc.DecodeString(strings.Join(strings.Fields(text), "")); err == nil {
-				text = strings.TrimSpace(string(b))
-				break
-			}
+		if b, ok := decode64(text); ok {
+			text = strings.TrimSpace(b)
 		}
 	}
 	var doc struct {
 		Proxies []yaml.Node    `yaml:"proxies"`
+		Groups  []yaml.Node    `yaml:"proxy-groups"`
 		DNS     map[string]any `yaml:"dns"`
 	}
 	if yaml.Unmarshal([]byte(text), &doc) == nil && len(doc.Proxies) > 0 {
-		s := &subscription{dns: doc.DNS}
+		s := &subscription{dns: doc.DNS, proxies: map[string]*node{}, groups: map[string]object{}}
 		for i := range doc.Proxies {
-			var p struct{ Name, Type, Server string }
-			if doc.Proxies[i].Decode(&p) == nil && p.Name != "" && p.Type != "" {
-				s.nodes = append(s.nodes, &node{Name: p.Name, Kind: p.Type, server: p.Server, raw: &doc.Proxies[i]})
+			var p struct {
+				Name, Type, Server string
+				Via                string `yaml:"dialer-proxy"`
+			}
+			raw := flatten(&doc.Proxies[i])
+			if raw == nil || raw.Decode(&p) != nil || p.Name == "" || p.Type == "" {
+				continue
+			}
+			n := &node{Name: p.Name, Kind: p.Type, server: p.Server, raw: raw, via: p.Via}
+			s.nodes = append(s.nodes, n)
+			if s.proxies[p.Name] == nil {
+				s.proxies[p.Name] = n
+			}
+		}
+		for i := range doc.Groups {
+			var g object
+			if doc.Groups[i].Decode(&g) == nil {
+				if name, _ := g["name"].(string); name != "" {
+					s.groups[name] = g
+				}
 			}
 		}
 		return s, nil
@@ -163,6 +184,119 @@ func parse(body []byte) (*subscription, error) {
 		return nil, errors.New("没有认出节点，请确认这是 Clash 或通用的订阅链接")
 	}
 	return s, nil
+}
+
+// decode64 认各种写法的 base64，中间有换行也可以。
+func decode64(text string) (string, bool) {
+	text = strings.Join(strings.Fields(text), "")
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(text); err == nil {
+			return string(b), true
+		}
+	}
+	return "", false
+}
+
+// flatten 把锚点（*x）和合并（<<: *x）展开成普通写法。节点会单独写进另一份配置，那里没有锚点的定义。
+// 引用套得太多时返回 nil。
+func flatten(n *yaml.Node) *yaml.Node {
+	left := 10000
+	var expand func(*yaml.Node) *yaml.Node
+	expand = func(n *yaml.Node) *yaml.Node {
+		if left--; left < 0 {
+			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null"}
+		}
+		if n.Kind == yaml.AliasNode {
+			return expand(n.Alias)
+		}
+		c := *n
+		c.Anchor, c.Content = "", nil
+		if n.Kind != yaml.MappingNode {
+			for _, x := range n.Content {
+				c.Content = append(c.Content, expand(x))
+			}
+			return &c
+		}
+		has := map[string]bool{}
+		var merged []*yaml.Node
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], expand(n.Content[i+1])
+			if k.Tag != "!!merge" {
+				has[k.Value] = true
+				c.Content = append(c.Content, expand(k), v)
+			} else if v.Kind == yaml.SequenceNode {
+				merged = append(merged, v.Content...)
+			} else {
+				merged = append(merged, v)
+			}
+		}
+		for _, m := range merged { // 自己写的优先，然后是排在前面的
+			for i := 0; m.Kind == yaml.MappingNode && i+1 < len(m.Content); i += 2 {
+				if k := m.Content[i]; !has[k.Value] {
+					has[k.Value] = true
+					c.Content = append(c.Content, k, m.Content[i+1])
+				}
+			}
+		}
+		return &c
+	}
+	if out := expand(n); left >= 0 {
+		return out
+	}
+	return nil
+}
+
+// linkServer 从通用链接里取出节点的名字和服务器。
+func linkServer(link string) (name, server string) {
+	kind, rest, _ := strings.Cut(link, "://")
+	body, name, _ := strings.Cut(rest, "#")
+	if s, err := url.PathUnescape(name); err == nil {
+		name = s
+	}
+	body, _, _ = strings.Cut(body, "?")
+	switch kind {
+	case "vmess": // 常见的写法是一段 base64 的 JSON，也有和 vless 一样的
+		var v struct{ PS, Add string }
+		if text, ok := decode64(body); ok && json.Unmarshal([]byte(text), &v) == nil {
+			return v.PS, v.Add
+		}
+	case "ssr": // 服务器:端口:协议:加密:混淆:密码/?remarks=名字
+		text, _ := decode64(body)
+		text, query, _ := strings.Cut(text, "/?")
+		q, _ := url.ParseQuery(query)
+		name, _ = decode64(q.Get("remarks"))
+		parts := strings.Split(text, ":")
+		return name, strings.Join(parts[:max(0, len(parts)-5)], ":")
+	case "ss": // 旧的写法把服务器也编码进去了
+		if text, ok := decode64(body); ok && !strings.Contains(body, "@") {
+			body = text
+		}
+	}
+	if u, err := url.Parse("x://" + body[strings.LastIndex(body, "@")+1:]); err == nil {
+		server = u.Hostname()
+	}
+	return name, server
+}
+
+var repeated = regexp.MustCompile(`-\d{2,}$`)
+
+// fillServers 给 mihomo 解析出来的节点补上服务器，它自己不说。
+// 两边顺序一样，但 mihomo 会丢掉认不出的链接，给重名的加上「-01」。
+func fillServers(nodes []*node, links []byte) {
+	type entry struct{ name, server string }
+	var list []entry
+	for line := range strings.Lines(string(links)) {
+		name, server := linkServer(strings.TrimSpace(line))
+		list = append(list, entry{name, server})
+	}
+	for _, n := range nodes {
+		for i, e := range list {
+			if e.server != "" && (e.name == n.Name || e.name == repeated.ReplaceAllString(n.Name, "")) {
+				n.server, list = e.server, list[i+1:]
+				break
+			}
+		}
+	}
 }
 
 func parseTsubasa(line string) (*node, error) {

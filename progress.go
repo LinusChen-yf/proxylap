@@ -56,14 +56,14 @@ func (p *progress) View() tea.View {
 	var s strings.Builder
 	share := 0.0
 	if b.round == 0 {
-		what, counted := "看看网页会用到哪些域名", ""
+		counted := ""
 		if b.all > 0 {
 			share = float64(b.done) / float64(b.all)
-			what, counted = "每个节点先连一次", fmt.Sprintf("%d/%d", b.done, b.all)
+			counted = fmt.Sprintf("%d/%d", b.done, b.all)
 		}
-		fmt.Fprintf(&s, "\n  %s  %s\n\n  %s  %s\n", bold("准备中"), what, bar(share, width, accent), counted)
+		fmt.Fprintf(&s, "\n  %s  %s\n\n  %s  %s\n", bold("准备中"), b.stage, bar(share, width, accent), counted)
 	} else {
-		passed, total := float64((b.round-1)*b.all+b.done), float64(max(1, b.rounds*b.all))
+		passed, total := float64(b.passed), float64(max(1, b.total))
 		share = passed / total
 		left := ""
 		if passed >= float64(min(b.all, 5)) {

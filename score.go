@@ -1,6 +1,9 @@
 package main
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 // 打开失败按这么多秒计入评分，也是一次打开最多等的时间。
 const limit = 20.0
@@ -24,6 +27,7 @@ type stats struct {
 	Score   float64 `json:"score"`
 	First   float64 `json:"first"`   // 首次看到内容的平均时间，只算成功的
 	Again   float64 `json:"again"`   // 再次看到内容的平均时间
+	Slow    float64 `json:"slow"`    // 首次加载完，三次里最慢的大约要多久，失败按 limit 算
 	Slowest float64 `json:"slowest"` // 首次加载完最慢的一次
 	Failed  int     `json:"failed"`
 	Loads   int     `json:"loads"`
@@ -35,9 +39,22 @@ func points(t, good, bad float64) float64 {
 	return 100 * max(0, min(1, math.Log(bad/t)/math.Log(bad/good)))
 }
 
+// slow 是从快到慢排在三分之二处的时间，大约是三次里最慢的那次。
+// 不用最大值：测得越多，最大值越大，轮数不同的分数就没法比了。
+func slow(times []float64) float64 {
+	t := slices.Sorted(slices.Values(times))
+	at := max(1, min(float64(len(t)), (float64(len(t))+1./3)*2/3+1./3)) // 样本少时也不偏低的算法
+	i := int(at)
+	if i == len(t) {
+		return t[i-1]
+	}
+	return t[i-1] + (at-float64(i))*(t[i]-t[i-1])
+}
+
 func summarize(samples []sample) stats {
 	var s stats
-	var first, again, slowest float64
+	var first, again float64
+	var full []float64
 	var firstOK, againOK int
 	for _, x := range samples {
 		s.Loads += 2
@@ -45,11 +62,11 @@ func summarize(samples []sample) stats {
 			firstOK++
 			s.First += x.First.See
 			first += x.First.See
-			slowest = max(slowest, x.First.Full)
+			full = append(full, x.First.Full)
 		} else {
 			s.Failed++
 			first += limit
-			slowest = limit
+			full = append(full, limit)
 		}
 		if x.Again.OK {
 			againOK++
@@ -66,7 +83,17 @@ func summarize(samples []sample) stats {
 	}
 	s.First /= float64(max(1, firstOK))
 	s.Again /= float64(max(1, againOK))
-	s.Slowest = slowest
-	s.Score = .5*points(first/n, .3, 6) + .25*points(again/n, .2, 3) + .25*points(slowest, 1, 20)
+	s.Slow, s.Slowest = slow(full), slices.Max(full)
+	s.Score = .5*points(first/n, .3, 6) + .25*points(again/n, .2, 3) + .25*points(s.Slow, 1, 20)
 	return s
+}
+
+// overall 是一个节点在每个网站上的成绩和综合评分。
+func overall(sites [][]sample) (all []stats, score float64) {
+	for _, l := range sites {
+		s := summarize(l)
+		all = append(all, s)
+		score += s.Score / float64(len(sites))
+	}
+	return all, score
 }

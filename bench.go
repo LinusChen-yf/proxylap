@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -57,33 +59,64 @@ func (s site) host() string {
 // workers 是同时测几个节点。
 func workers() int { return max(1, min(5, runtime.NumCPU()/2)) }
 
+// 节点多时，先全部测 trial 轮，再只让前 finalists 名测完剩下的。
+const trial, finalists = 2, 10
+
 // bench 是一次测试。
 type bench struct {
 	nodes   []*node
 	sites   []site
 	rounds  int
-	browser *browser // 没有就只做请求测试
+	full    bool        // 节点再多也全部测满
+	browser *browser    // 没有就只做请求测试
+	trust   *tls.Config // 测试时用，平时是空的
 
 	bytes   atomic.Int64
 	mu      sync.Mutex
 	samples map[*node][][]sample // 节点 → 网站 → 每一轮
 	busy    map[*node]bool
-	round   int // 0 是准备
-	done    int // 这一阶段测完的节点数
+	round   int    // 0 是准备
+	stage   string // 准备到哪一步了
+	done    int    // 这一阶段测完的节点数
 	all     int
+	passed  int // 正式测试一共测完几次，一次是一个节点测一轮
+	total   int
+	cut     bool            // 只有前几名测满了
 	at      time.Time       // 开始的时间
 	began   time.Time       // 准备完，正式开始计时的时间
 	broken  map[*node]error // 浏览器出过的问题
 }
 
+// cuts 说明这么多节点要不要中途只留下前几名。
+func (b *bench) cuts(nodes int) bool { return !b.full && nodes > finalists && b.rounds > trial }
+
+// work 是正式测试一共要测几次，一次是一个节点测一轮。
+func (b *bench) work(nodes int) int {
+	if b.cuts(nodes) {
+		return nodes*trial + finalists*(b.rounds-trial)
+	}
+	return nodes * b.rounds
+}
+
 // estimate 是大概的分钟数和流量（MB）。
-func (b *bench) estimate(nodes int) (minutes, megabytes float64) {
+func (b *bench) estimate(nodes []*node) (minutes, megabytes float64) {
 	each, size := 9.5, 2.0 // 一个节点一轮打开一个网站两次
 	if b.browser == nil {
 		each, size = 2, .5
 	}
-	visits := float64(nodes * (b.rounds + 1) * len(b.sites))
-	return visits * each / float64(min(workers(), max(1, nodes))) / 60, visits * size
+	servers, most := map[string]int{}, 0
+	for _, n := range nodes {
+		servers[n.server]++
+		most = max(most, servers[n.server])
+	}
+	// lap 是 n 个节点测一轮的用时，以一个节点为单位。同一台服务器的节点只能一个接一个测
+	lap := func(n int) float64 { return max(float64(n)/float64(workers()), float64(min(most, n))) }
+	laps := lap(len(nodes)) * float64(b.rounds+1)
+	if b.cuts(len(nodes)) {
+		laps = lap(len(nodes))*(trial+1) + lap(finalists)*float64(b.rounds-trial)
+	}
+	visits := (len(nodes) + b.work(len(nodes))) * len(b.sites)
+	return laps * float64(len(b.sites)) * each / 60, float64(visits) * size
 }
 
 func (b *bench) run(ctx context.Context) {
@@ -91,7 +124,7 @@ func (b *bench) run(ctx context.Context) {
 	b.at = time.Now()
 	b.samples, b.busy, b.broken = map[*node][][]sample{}, map[*node]bool{}, map[*node]error{}
 	b.mu.Unlock()
-	nodes := testable(b.nodes)
+	nodes := b.reachable(ctx, testable(b.nodes))
 	slots := make(chan *slot, workers())
 	for range cap(slots) {
 		slots <- &slot{ports: map[string]int{}, bytes: &b.bytes}
@@ -128,10 +161,16 @@ func (b *bench) run(ctx context.Context) {
 			n.Skip = "连不上，两次都没打开网页"
 		}
 	}
+	if len(live) == 0 {
+		return
+	}
 	b.mu.Lock()
-	b.began = time.Now()
+	b.began, b.total = time.Now(), b.work(len(live))
 	b.mu.Unlock()
 	for round := 1; round <= b.rounds && ctx.Err() == nil; round++ {
+		if round == trial+1 && b.cuts(len(live)) {
+			live = b.best(live, finalists)
+		}
 		b.each(ctx, slots, round, live, func(n *node, s *slot) {
 			r := b.visit(ctx, s, n, round)
 			if r == nil || ctx.Err() != nil {
@@ -149,11 +188,85 @@ func (b *bench) run(ctx context.Context) {
 	}
 }
 
+// best 留下目前评分最高的 keep 个节点。
+func (b *bench) best(nodes []*node, keep int) []*node {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cut = true
+	score := map[*node]float64{}
+	for _, n := range nodes {
+		_, score[n] = overall(b.samples[n])
+	}
+	nodes = slices.Clone(nodes)
+	slices.SortStableFunc(nodes, func(x, y *node) int { return cmp.Compare(score[y], score[x]) })
+	return nodes[:keep]
+}
+
+// enter 进入下一个阶段，进度从头算。
+func (b *bench) enter(round int, stage string, all int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.round, b.stage, b.done, b.all = round, stage, 0, all
+}
+
+// reachable 先发很小的请求，把连不上的节点挑出去，标为跳过。
+// 节点没有回应时，浏览器打开一遍全部网站要等一分多钟。
+func (b *bench) reachable(ctx context.Context, nodes []*node) []*node {
+	b.enter(0, "看看哪些节点连得上", len(nodes))
+	ok := make([]bool, len(nodes))
+	slots := make(chan struct{}, 10)
+	var wg sync.WaitGroup
+	for i, n := range nodes {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			b.mark(n, true)
+			defer b.mark(n, false)
+			ok[i] = b.reach(ctx, n) || b.reach(ctx, n)
+		})
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
+	var live []*node
+	for i, n := range nodes {
+		if ok[i] {
+			live = append(live, n)
+		} else {
+			n.Skip = "连不上"
+		}
+	}
+	return live
+}
+
+// reach 经节点同时问所有网站，有一个回应就算连得上。
+func (b *bench) reach(ctx context.Context, n *node) bool {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	t := &http.Transport{DialContext: n.dial, TLSClientConfig: b.trust.Clone(), DisableKeepAlives: true}
+	got := make(chan bool, len(b.sites))
+	for _, s := range b.sites {
+		go func() {
+			req, _ := http.NewRequestWithContext(ctx, "HEAD", "https://"+s.host()+"/", nil)
+			resp, err := t.RoundTrip(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+			got <- err == nil
+		}()
+	}
+	for range b.sites {
+		if <-got {
+			return true
+		}
+	}
+	return false
+}
+
 // each 打乱顺序，几个节点同时测，但同一台服务器的不同时测。
 func (b *bench) each(ctx context.Context, slots chan *slot, round int, nodes []*node, job func(*node, *slot)) {
-	b.mu.Lock()
-	b.round, b.done, b.all = round, 0, len(nodes)
-	b.mu.Unlock()
+	b.enter(round, "每个节点先打开一遍", len(nodes))
 	queue := append([]*node(nil), nodes...)
 	rand.Shuffle(len(queue), func(i, j int) { queue[i], queue[j] = queue[j], queue[i] })
 	locked := map[string]bool{}
@@ -161,7 +274,9 @@ func (b *bench) each(ctx context.Context, slots chan *slot, round int, nodes []*
 	var wg sync.WaitGroup
 	for w := range cap(slots) {
 		wg.Go(func() {
-			pause(ctx, time.Duration(w)*400*time.Millisecond) // 错开浏览器的启动
+			if b.browser != nil {
+				pause(ctx, time.Duration(w)*400*time.Millisecond) // 错开浏览器的启动
+			}
 			for ctx.Err() == nil {
 				mu.Lock()
 				if len(queue) == 0 {
@@ -203,6 +318,9 @@ func (b *bench) mark(n *node, busy bool) {
 	} else {
 		delete(b.busy, n)
 		b.done++
+		if b.round > 0 {
+			b.passed++
+		}
 	}
 }
 
@@ -241,13 +359,14 @@ func (b *bench) visit(ctx context.Context, s *slot, n *node, round int) []sample
 
 // discover 用几个节点先打开一遍用户自己加的网站，收集它们用到的域名。
 func (b *bench) discover(ctx context.Context, nodes []*node) {
+	if b.browser == nil || len(b.sites) <= len(defaultSites) {
+		return
+	}
 	var urls []string
 	for _, s := range b.sites[len(defaultSites):] {
 		urls = append(urls, s.URL)
 	}
-	if len(urls) == 0 || b.browser == nil {
-		return
-	}
+	b.enter(0, "看看网页会用到哪些域名", 0)
 	var wg sync.WaitGroup
 	for _, i := range rand.Perm(len(nodes))[:min(len(nodes), 3, workers())] {
 		wg.Go(func() { b.browser.discover(ctx, nodes[i], urls) })
@@ -257,7 +376,7 @@ func (b *bench) discover(ctx context.Context, nodes []*node) {
 
 // request 不用浏览器，只下载网页本身。
 func (b *bench) request(ctx context.Context, n *node, address string) sample {
-	t := &http.Transport{DialContext: n.dial, ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{}}
+	t := &http.Transport{DialContext: n.dial, ForceAttemptHTTP2: true, TLSClientConfig: b.trust.Clone()}
 	defer t.CloseIdleConnections()
 	get := func() load {
 		ctx, cancel := context.WithTimeout(ctx, limit*time.Second)

@@ -107,8 +107,12 @@ func choose(ctx context.Context, b *bench) error {
 		return errors.New("没有能测的节点")
 	}
 	err := ask(ctx, huh.NewMultiSelect[*node]().Title("测哪些节点").DescriptionFunc(func() string {
-		m, mb := b.estimate(len(picked))
-		return fmt.Sprintf("选了 %d 个，测 %d 轮，大约 %s、%.0f MB 流量。按回车开始", len(picked), b.rounds, minutes(m), mb)
+		m, mb := b.estimate(picked)
+		rounds := fmt.Sprintf("测 %d 轮", b.rounds)
+		if b.cuts(len(picked)) {
+			rounds = fmt.Sprintf("先测 %d 轮，前 %d 名测满 %d 轮", trial, finalists, b.rounds)
+		}
+		return fmt.Sprintf("选了 %d 个，%s，大约 %s、%.0f MB 流量。按回车开始", len(picked), rounds, minutes(m), mb)
 	}, &picked).Options(options...).Height(min(len(options)+3, 20)).Value(&picked).Validate(func(l []*node) error {
 		if len(l) == 0 {
 			return errors.New("至少选一个")

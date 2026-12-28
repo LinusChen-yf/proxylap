@@ -12,6 +12,12 @@ sha256() {
   if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1
 }
 
+use_old() {
+  [ -x "$old" ] || fail "$1"
+  echo "$1，这次用以前下载过的版本" >&2
+  exe=$old
+}
+
 # 全部写在函数里，脚本没下载完整时什么都不会执行。
 main() {
   releases=https://github.com/LinusChen-yf/proxylap/releases/latest/download
@@ -28,21 +34,30 @@ main() {
   file=proxylap-$os-$arch
 
   # 和内核放在同一个文件夹，proxylap clean 会一起删掉。文件名带校验值，有新版本时才重新下载。
-  sums=$(curl -fsSL "$releases/checksums.txt") || fail "连不上 GitHub"
-  sum=$(echo "$sums" | awk -v file="$file" '$2 == file { print $1 }')
-  [ -n "$sum" ] || fail "最新版本里没有 $file"
-  exe=$cache/proxylap-$sum
+  # 连不上 GitHub 时用以前下载过的，那时已经核对过校验值。
+  old=$(ls -t "$cache"/proxylap-* 2>/dev/null | head -n 1)
+  if sums=$(curl -fsSL --connect-timeout 15 --max-time 60 "$releases/checksums.txt"); then
+    sum=$(echo "$sums" | awk -v file="$file" '$2 == file { print $1 }')
+    [ -n "$sum" ] || fail "最新版本里没有 $file"
+    exe=$cache/proxylap-$sum
+  else
+    use_old "连不上 GitHub"
+  fi
   if [ ! -x "$exe" ]; then
     mkdir -p "$cache"
     part=$(mktemp "$cache/.part-XXXXXX")
     trap 'rm -f "$part"' EXIT
     trap 'exit 1' HUP INT TERM
     echo "正在下载 proxylap" >&2
-    curl -fL --progress-bar -o "$part" "$releases/$file" || fail "下载失败"
-    [ "$(sha256 "$part")" = "$sum" ] || fail "校验值对不上，没有使用这个文件"
-    chmod 755 "$part"
-    rm -f "$cache"/proxylap-*
-    mv "$part" "$exe"
+    if curl -fL --connect-timeout 15 --speed-limit 1 --speed-time 30 --progress-bar -o "$part" "$releases/$file"; then
+      [ "$(sha256 "$part")" = "$sum" ] || fail "校验值对不上，没有使用这个文件"
+      chmod 755 "$part"
+      rm -f "$cache"/proxylap-*
+      mv "$part" "$exe"
+    else
+      rm -f "$part"
+      use_old "下载失败"
+    fi
   fi
 
   # curl | sh 占用了标准输入，提问时改从输出所在的终端读。
