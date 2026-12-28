@@ -1,6 +1,6 @@
 # proxylap
 
-用真实的浏览器，经订阅里的每个节点打开网页，给节点打分。测的是平时上网的感受：多久能看到网页，而不是延迟和下载速度。目前只有 Windows 版。
+用真实的浏览器，经订阅里的每个节点打开网页，给节点打分。测的是平时上网的感受：多久能看到网页，而不是延迟和下载速度。支持 Windows、macOS 和 Linux（x86-64、ARM64）。
 
 ```
       节点      综合评分
@@ -15,17 +15,31 @@
 
 ## 安装和使用
 
-还没有编译好的下载包，需要先装 [Go](https://go.dev/dl/) 1.27.5 或更新的版本，然后运行：
+从源码安装需要 [Go](https://go.dev/dl/) 1.27.5 或更新的版本。
+
+**macOS 和 Linux** 在终端进入项目目录，编译并运行：
+
+```sh
+go build -o proxylap .
+./proxylap
+```
+
+以后直接运行 `./proxylap` 即可。下文命令中的 `proxylap` 也可以写成 `./proxylap`。无需 sudo。
+
+Linux 上请用普通用户运行。通过 SSH 也能做浏览器测试，无需图形桌面。程序会查询默认浏览器，并在 `PATH` 里查找支持的浏览器。浏览器装在其他位置时，可以用 `PROXYLAP_BROWSER=/path/to/chrome ./proxylap` 指定可执行文件。没有浏览器时用 `./proxylap -no-browser`。
+
+**Windows** 在终端运行：
 
 ```
 go install github.com/LinusChen-yf/proxylap@latest
 proxylap
 ```
 
-按提示粘贴订阅链接，选好节点，按回车开始。测完用 ← → 切换「总览」和每个网站的数据，按 `q` 退出，结果会留在终端里。双击 `proxylap.exe` 运行也可以。
+按提示粘贴订阅链接，选好节点，按回车开始。默认测 Google、GitHub 和 YouTube。YouTube 测的是首页打开速度，不播放视频。测完用 ← → 切换「总览」和每个网站的数据，按 `q` 退出，结果会留在终端里。Windows 上也可以双击 `proxylap.exe` 运行。
 
-- 只需要电脑上有 Chrome、Edge、Brave 或 Vivaldi。优先用默认浏览器，全程在后台运行，不会弹窗口。
-- 不影响正在用的代理软件：不切换节点、不改设置，测试流量直接从物理网卡出去。
+- 支持 Chrome、Chromium、Edge、Brave 和 Vivaldi。优先用支持的默认浏览器，全程在后台运行。macOS 也会从 `/Applications` 和 `~/Applications` 查找。只有 Safari 时可以用 `./proxylap -no-browser`。
+- 不切换正在用的代理软件的节点，不改系统设置。下载订阅和内核时会读取代理环境变量。Linux 支持 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。macOS 也支持系统设置里的手动 HTTP、HTTPS 和 SOCKS 代理。
+- 测试流量优先从物理网卡出去。如果提示找不到物理网卡，正在使用的 TUN 可能影响结果。
 - 订阅链接和节点密码不写进硬盘。例外是 `vless://` 这类通用链接的订阅，要写成临时文件交给 mihomo 解析，测完删除。
 
 ## 支持的节点
@@ -33,10 +47,14 @@ proxylap
 | 节点 | 用什么测 |
 |---|---|
 | [mihomo](https://github.com/MetaCubeX/mihomo) 支持的协议（VLESS、VMess、Trojan、Shadowsocks、Hysteria 2、TUIC 等） | mihomo，自动下载 |
-| tsubasa | [yamabiko](https://github.com/AFK-in-RL/yamabiko)，下载前会先问；它的许可证只允许非商业使用 |
-| 伪装 TCP 的 tsubasa | 检测到 WinDivert 驱动并且用管理员身份运行时才测，否则跳过。不会替你安装驱动 |
+| tsubasa | [yamabiko](https://github.com/AFK-in-RL/yamabiko)，下载前会先问 |
+| 只支持伪装 TCP 的 tsubasa | Linux 缺少原始套接字权限时跳过。macOS 自动跳过。Windows 检测到 WinDivert 驱动并且用管理员身份运行时才测，不会替你安装驱动 |
 
-内核从 GitHub 下载，核对校验值后放在 `%LOCALAPPDATA%\proxylap`，不安装到系统。`proxylap clean` 可以全部删除。
+内核从 GitHub 下载，核对 SHA-256 后放在用户缓存目录。运行 `proxylap clean` 可以全部删除。
+
+- Linux 默认使用 `~/.cache/proxylap`，设置了 `XDG_CACHE_HOME` 时使用 `$XDG_CACHE_HOME/proxylap`。
+- macOS 使用 `~/Library/Caches/proxylap`。
+- Windows 使用 `%LOCALAPPDATA%\proxylap`。
 
 ## 选项
 
@@ -50,45 +68,3 @@ proxylap [选项] [订阅链接]
 -json 结果.json   把结果另存成文件
 -y                不提问，全部用默认选项
 ```
-
-## 怎么评分
-
-每个网站单独打分，满分 100，综合评分是各网站的平均。标准是固定的，不同日子的分数可以直接比。
-
-| 指标 | 占比 | 满分 | 0 分 |
-|---|---|---|---|
-| 首次打开：全新的浏览器第一次打开，看到内容的平均时间 | 50% | 0.3 秒 | 6 秒 |
-| 再次打开：关掉标签马上再开，看到内容的平均时间 | 25% | 0.2 秒 | 3 秒 |
-| 最慢一次：首次打开时，全部加载完最久的一次 | 25% | 1 秒 | 20 秒 |
-
-20 秒没打开算失败，按 20 秒计入评分。70 分以上是绿色，50 分以上是黄色，再低是红色。
-
-## 怎么测的
-
-1. mihomo 给每个普通节点开一个本机端口，每个 tsubasa 节点各开一个 yamabiko。
-2. 每个节点先完整打开一遍网页，不计入结果。两次都打不开的节点不再测。
-3. 每一轮打乱节点顺序，最多同时测 5 个，同一台服务器的节点不同时测。
-4. 每个节点每轮开一个全新的无头浏览器，每个网站首次打开、再次打开各一次。每轮换一个网站先开。
-
-浏览器以为自己在直接访问网站：每个域名对应一个本机端口，TCP 和 UDP 都转给正在测的节点，所以会和平时一样用上 HTTP/3。浏览器启动时会自己连几个网站，这些连接在正式打开网页之前都不放行，保证「首次」是真正的新连接。
-
-## 开发
-
-```
-go test ./...
-go build -trimpath -ldflags "-s -w" -o proxylap.exe .
-```
-
-| 文件 | 内容 |
-|---|---|
-| `main.go` | 选项和整个流程 |
-| `prepare.go` | 测试前的准备：取节点、挑节点、下载内核、连接节点 |
-| `sub.go` | 下载和解析订阅 |
-| `cores.go` | 下载和启动内核。版本和校验值也在这里 |
-| `mihomo.go`、`yamabiko.go` | 两种内核各自的配置 |
-| `relay.go` | 本机端口到节点的 TCP、UDP 转发 |
-| `browser.go`、`cdp.go` | 控制无头浏览器、取时间 |
-| `bench.go` | 安排测试 |
-| `score.go`、`report.go` | 评分，汇总和表格 |
-| `ui.go`、`progress.go`、`results.go` | 提问、进度和结果界面 |
-| `sys_windows.go` | 只和 Windows 有关的部分：网卡、默认浏览器、系统代理、驱动检测 |

@@ -135,7 +135,7 @@ func prepareCores(ctx context.Context, nodes []*node, asking, yes bool) error {
 		if asking {
 			var err error
 			yes, err = confirm(ctx, fmt.Sprintf("有 %d 个 tsubasa 节点，要下载 yamabiko 来测吗？", len(tsubasa)),
-				fmt.Sprintf("从 GitHub 下载，%d MB，只放在缓存文件夹，不安装。它的许可证只允许非商业使用。选「否」会跳过这些节点", yamabikoCore.megabytes))
+				fmt.Sprintf("从 GitHub 下载，%d MB，只放在缓存文件夹，不安装。选「否」会跳过这些节点", yamabikoCore.megabytes))
 			if err != nil {
 				return err
 			}

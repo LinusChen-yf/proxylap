@@ -1,7 +1,6 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,11 +12,8 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
-	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -30,14 +26,6 @@ type core struct {
 	megabytes                  int
 }
 
-var mihomoCore = map[string]core{
-	"amd64": {"mihomo", mihomoVersion, "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-amd64-compatible-v1.19.36.zip", "db4f54de11ebc2e8dcfeb1fe5bee722a4cdcafe66c5f79fc652a55ad98911609", 25},
-	"arm64": {"mihomo", mihomoVersion, "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-windows-arm64-v1.19.36.zip", "814bfafc43d5d5ddc51b7cf9d8c97f8a083a84b8ba9aab1a002d6ca4a69a96ed", 22},
-}[runtime.GOARCH]
-
-// 没有 arm64 版，Windows 11 的 ARM 电脑可以直接运行 amd64 版
-var yamabikoCore = core{"yamabiko", yamabikoVersion, "https://github.com/AFK-in-RL/yamabiko/releases/download/v312.25/yamabiko-312.25-windows-amd64.zip", "1fcfcacb85bca2f5f449500c74894dd4e62c584f961ae97f81743472df55db0a", 19}
-
 func cacheDir() string {
 	d, err := os.UserCacheDir()
 	if err != nil {
@@ -47,17 +35,20 @@ func cacheDir() string {
 }
 
 func (c core) exe() string {
-	return filepath.Join(cacheDir(), c.name+"-"+c.version, c.name+".exe")
+	return filepath.Join(cacheDir(), c.name+"-"+c.version+cacheSuffix, c.name+exeSuffix)
 }
 
 func (c core) ready() bool {
-	_, err := os.Stat(c.exe())
+	_, err := exec.LookPath(c.exe())
 	return err == nil
 }
 
 // get 下载内核，校验后放进缓存文件夹。progress 收到 0 到 1。
 func (c core) get(ctx context.Context, progress func(float64)) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", c.url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", c.url, nil)
+	if err != nil {
+		return err
+	}
 	resp, err := web.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载 %s 失败：%w", c.name, err)
@@ -83,38 +74,26 @@ func (c core) get(ctx context.Context, progress func(float64)) error {
 	if sum := sha256.Sum256(body.Bytes()); hex.EncodeToString(sum[:]) != c.sha256 {
 		return fmt.Errorf("%s 的校验值对不上，没有使用这个文件", c.name)
 	}
-	z, err := zip.NewReader(bytes.NewReader(body.Bytes()), int64(body.Len()))
-	if err != nil {
-		return err
-	}
-	for _, f := range z.File {
-		if base := path.Base(f.Name); strings.HasPrefix(base, c.name) && strings.HasSuffix(base, ".exe") && !strings.Contains(base, "gui") {
-			return c.unpack(f)
-		}
-	}
-	return fmt.Errorf("%s 的压缩包里没有找到程序", c.name)
+	return c.unpack(body.Bytes())
 }
 
-func (c core) unpack(f *zip.File) error {
-	r, err := f.Open()
-	if err != nil {
-		return err
-	}
-	defer r.Close()
+// install 只在写完、能执行之后才让其他进程看到这个内核。
+func (c core) install(r io.Reader) error {
 	if err := os.MkdirAll(filepath.Dir(c.exe()), 0o755); err != nil {
 		return err
 	}
-	tmp := c.exe() + ".part"
-	w, err := os.Create(tmp)
+	w, err := os.CreateTemp(filepath.Dir(c.exe()), ".part-*")
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(w, r)
+	defer os.Remove(w.Name())
+	if _, err = io.Copy(w, r); err == nil {
+		err = w.Chmod(0o755)
+	}
 	if err = errors.Join(err, w.Close()); err != nil {
-		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, c.exe())
+	return os.Rename(w.Name(), c.exe())
 }
 
 // output 收集内核的输出，出错时用。
@@ -144,7 +123,7 @@ var running sync.WaitGroup
 // launch 启动一个内核，等它的本机端口全部打开。
 func launch(ctx context.Context, cmd *exec.Cmd, ports []int, limit time.Duration) (*output, error) {
 	out := &output{}
-	cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = out, out, hiddenWindow()
+	cmd.Stdout, cmd.Stderr, cmd.SysProcAttr = out, out, childAttrs()
 	if err := cmd.Start(); err != nil {
 		return out, fmt.Errorf("启动不了 %s：%w", filepath.Base(cmd.Path), err)
 	}

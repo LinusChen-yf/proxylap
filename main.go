@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"charm.land/huh/v2"
@@ -65,15 +67,27 @@ func run() error {
 	screen := term.IsTerminal(os.Stdout.Fd())
 	asking := screen && term.IsTerminal(os.Stdin.Fd())
 	pickColors(!asking || lipgloss.HasDarkBackground(os.Stdin, os.Stdout))
-	switch flag.Arg(0) {
-	case "clean":
-		return clean()
-	case "version":
+	if flag.Arg(0) == "version" {
 		printVersion()
 		return nil
 	}
+	// Linux 的 /tmp 由所有用户共享，不能从中复用或清理内核缓存。
+	if runtime.GOOS == "linux" {
+		if dir, err := os.UserCacheDir(); err != nil || !filepath.IsAbs(dir) {
+			return errors.New("请将 XDG_CACHE_HOME 或 HOME 设为当前用户的绝对路径")
+		}
+	}
+	if flag.Arg(0) == "clean" {
+		return clean()
+	}
+	if mihomoCore.url == "" || yamabikoCore.url == "" {
+		return fmt.Errorf("暂不支持 %s/%s 的内核", runtime.GOOS, runtime.GOARCH)
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 && !o.plain {
+		return errors.New("请用普通用户运行浏览器测试，或加上 -no-browser 只做请求测试")
+	}
 	asking = asking && !o.yes
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
 	if err := tieChildren(); err != nil {
 		return fmt.Errorf("系统不允许管理子进程：%w", err)
@@ -128,6 +142,9 @@ func run() error {
 	if err := watch(ctx, b, screen); err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	r := b.report()
 	if len(r.Rows) == 0 {
 		for _, n := range r.Skipped {
@@ -140,7 +157,7 @@ func run() error {
 			return err
 		}
 	}
-	return r.show(asking)
+	return r.show(ctx, asking)
 }
 
 func parseOptions() *options {
@@ -161,13 +178,17 @@ func parseOptions() *options {
 // ask 问订阅链接和要加测的网站。
 func (o *options) ask(ctx context.Context) error {
 	lipgloss.Println("\n  " + bold(paint(accent, "proxylap")) + paint(dim, "  用真实的浏览器测每个节点打开网页的速度") + "\n")
+	var names []string
+	for _, s := range defaultSites {
+		names = append(names, s.Name)
+	}
 	more := ""
 	err := ask(ctx, huh.NewInput().Title("订阅链接").Description("只用来取节点，不会保存").Value(&o.link).Validate(func(s string) error {
 		if s = strings.TrimSpace(s); !strings.HasPrefix(s, "http://") && !strings.HasPrefix(s, "https://") {
 			return errors.New("要以 http:// 或 https:// 开头")
 		}
 		return nil
-	}), huh.NewInput().Title("还要测别的网站吗").Description("默认测 Google 和 GitHub。要加就写网址，用空格隔开；不加直接回车").Value(&more).Validate(func(s string) error {
+	}), huh.NewInput().Title("还要测别的网站吗").Description("默认测 "+strings.Join(names, "、")+"。加测网址用空格隔开，不加直接回车").Value(&more).Validate(func(s string) error {
 		for _, u := range strings.Fields(s) {
 			if _, err := parseSite(u); err != nil {
 				return err
@@ -219,5 +240,9 @@ func workDir() (string, error) {
 		}
 	}
 	d := filepath.Join(os.TempDir(), "proxylap-"+strconv.Itoa(os.Getpid()))
-	return d, os.MkdirAll(d, 0o700)
+	err := os.Mkdir(d, 0o700)
+	if os.IsExist(err) { // PID 可能重复使用，也不能复用别人预先建好的目录
+		return os.MkdirTemp("", filepath.Base(d)+"-")
+	}
+	return d, err
 }

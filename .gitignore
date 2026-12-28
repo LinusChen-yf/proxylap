@@ -1,5 +1,8 @@
 # 编译出来的程序
 *.exe
+/proxylap
+/proxylap-linux-amd64
+/proxylap-linux-arm64
 
 # -json 存的结果，里面有节点名
 *.json

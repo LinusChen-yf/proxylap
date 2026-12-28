@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -57,14 +58,29 @@ func (b *browser) session(ctx context.Context, n *node, urls []string, network [
 		return nil, err
 	}
 	defer removeAll(dir)
-	state := filepath.Join(dir, "Default", "Network", "Network Persistent State")
+	stateDir := filepath.Join(dir, "Default")
+	if runtime.GOOS == "windows" {
+		stateDir = filepath.Join(stateDir, "Network")
+	}
+	state := filepath.Join(stateDir, "Network Persistent State")
 	if n.state != nil { // 平时用的浏览器早就知道哪些网站支持 HTTP/3
 		if err := errors.Join(os.MkdirAll(filepath.Dir(state), 0o755), os.WriteFile(state, n.state, 0o600)); err != nil {
 			return nil, err
 		}
 	}
-	cmd := exec.Command(b.exe, append(network, "--headless=new", "--user-data-dir="+dir, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
+	if runtime.GOOS == "darwin" {
+		network = append(network, "--use-mock-keychain") // 临时资料不访问用户的登录钥匙串
+	} else if runtime.GOOS == "linux" {
+		network = append(network, "--password-store=basic") // 无桌面的机器也能用临时资料
+	}
+	cmd := exec.CommandContext(ctx, b.exe, append(network, "--headless=new", "--user-data-dir="+dir, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
 		"--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--mute-audio", "--window-size=1400,900", "--lang=en-US", noPreconnect, "about:blank")...)
+	cmd.SysProcAttr = childAttrs()
+	// Chromium 会在 TMPDIR 下再建一层目录和 SingletonSocket。
+	// 为 Linux 的 Unix 套接字路径留出空间，目录太长时沿用原来的 TMPDIR。
+	if runtime.GOOS == "linux" && len(b.dir) <= 54 {
+		cmd.Env = append(os.Environ(), "TMPDIR="+b.dir)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image/color"
@@ -189,9 +190,9 @@ func (r report) notes(tab, width int) []string {
 }
 
 // show 先打开结果界面（能交互时），退出后把结果留在终端里。
-func (r report) show(interactive bool) error {
+func (r report) show(ctx context.Context, interactive bool) error {
 	if interactive {
-		if _, err := tea.NewProgram(&results{r: r, width: 100, height: 30}).Run(); err != nil {
+		if _, err := tea.NewProgram(&results{r: r, width: 100, height: 30}, tea.WithContext(ctx)).Run(); err != nil {
 			return err
 		}
 	}

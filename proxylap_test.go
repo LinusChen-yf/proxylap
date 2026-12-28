@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,16 @@ func TestParseSite(t *testing.T) {
 	}
 }
 
+func TestDefaultSites(t *testing.T) {
+	want := []site{{"Google", "https://www.google.com/"}, {"GitHub", "https://github.com/cli/cli"}, {"YouTube", "https://www.youtube.com/"}}
+	for _, urls := range [][]string{nil, {"www.youtube.com", "https://www.youtube.com/"}} {
+		got, err := (&options{urls: urls}).sites()
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("加测 %v 后的网站是 %v，错误 %v", urls, got, err)
+		}
+	}
+}
+
 func TestScore(t *testing.T) {
 	good := sample{load{OK: true, See: .3, Full: 1}, load{OK: true, See: .2, Full: .5}}
 	bad := sample{load{Err: "超时"}, load{OK: true, See: .2, Full: .5}}
@@ -104,10 +115,10 @@ func TestTableFits(t *testing.T) {
 	r := report{Sites: defaultSites, Rounds: 5, Browser: "Google Chrome"}
 	for _, n := range []string{"节点甲", "名字特别特别特别特别特别特别特别特别特别特别长的节点", "🏳️ 节点乙"} {
 		s := summarize([]sample{{load{OK: true, See: 1, Full: 19.99}, load{Err: "超时"}}})
-		r.Rows = append(r.Rows, row{Node: &node{Name: n}, Score: s.Score, Sites: []stats{s, s}})
+		r.Rows = append(r.Rows, row{Node: &node{Name: n}, Score: s.Score, Sites: slices.Repeat([]stats{s}, len(r.Sites))})
 	}
 	for _, width := range []int{80, 100, 200} {
-		for tab := range 3 {
+		for tab := range len(r.Sites) + 1 {
 			for _, l := range append(r.table(tab, width), r.notes(tab, width)...) {
 				if w := lipgloss.Width(l); w > width {
 					t.Errorf("终端宽 %d，第 %d 个标签有一行宽 %d：%s", width, tab, w, l)

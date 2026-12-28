@@ -20,13 +20,19 @@ type site struct {
 	URL  string
 }
 
-var defaultSites = []site{{"Google", "https://www.google.com/"}, {"GitHub", "https://github.com/cli/cli"}}
+var defaultSites = []site{
+	{"Google", "https://www.google.com/"},
+	{"GitHub", "https://github.com/cli/cli"},
+	{"YouTube", "https://www.youtube.com/"},
+}
 
-// 默认的两个网站会用到的域名。先列好，第一次打开就能全部加载；别的网站在准备阶段自动收集
+// 默认网站会用到的域名。先列好，第一次打开就能全部加载；别的网站在准备阶段自动收集
 var knownHosts = []string{"www.google.com", "www.google.com.hk", "www.google.co.jp", "www.google.com.sg", "www.google.com.tw", "www.google.co.kr", "www.google.co.uk", "www.google.de",
 	"accounts.google.com", "apis.google.com", "play.google.com", "ogs.google.com", "ogs.google.com.hk", "ogads-pa.clients6.google.com", "waa-pa.clients6.google.com", "ogads-pa.googleapis.com",
 	"www.gstatic.com", "ssl.gstatic.com", "fonts.gstatic.com", "encrypted-tbn0.gstatic.com", "fonts.googleapis.com", "lh3.googleusercontent.com",
-	"github.com", "api.github.com", "collector.github.com", "github.githubassets.com", "opengraph.githubassets.com", "avatars.githubusercontent.com", "camo.githubusercontent.com", "user-images.githubusercontent.com", "private-user-images.githubusercontent.com", "raw.githubusercontent.com"}
+	"github.com", "api.github.com", "collector.github.com", "github.githubassets.com", "opengraph.githubassets.com", "avatars.githubusercontent.com", "camo.githubusercontent.com", "user-images.githubusercontent.com", "private-user-images.githubusercontent.com", "raw.githubusercontent.com",
+	"www.youtube.com", "consent.youtube.com", "accounts.youtube.com", "youtubei.googleapis.com", "i.ytimg.com", "s.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com",
+}
 
 func parseSite(text string) (site, error) {
 	s := strings.TrimSpace(text)

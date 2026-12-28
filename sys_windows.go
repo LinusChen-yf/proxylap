@@ -30,7 +30,7 @@ func tieChildren() error {
 	return windows.AssignProcessToJobObject(job, windows.CurrentProcess()) // 句柄留到进程结束
 }
 
-func hiddenWindow() *syscall.SysProcAttr {
+func childAttrs() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
@@ -49,11 +49,6 @@ func processAlive(pid int) bool {
 	defer windows.CloseHandle(h)
 	var code uint32
 	return windows.GetExitCodeProcess(h, &code) == nil && code == 259 // STILL_ACTIVE
-}
-
-type nic struct {
-	Name  string
-	Index int
 }
 
 // physicalNIC 找真正上网的网卡，测试流量从它直接出去，不进正在用的代理软件（TUN）。

@@ -16,6 +16,11 @@ import (
 	"golang.org/x/net/proxy"
 )
 
+type nic struct {
+	Name  string
+	Index int
+}
+
 // exit 是一个节点在本机的 SOCKS5 出口。
 type exit struct {
 	addr string

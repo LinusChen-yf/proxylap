@@ -34,16 +34,18 @@ func startYamabiko(ctx context.Context, home string, card nic, n *node) error {
 			return errors.New(why)
 		}
 		transport = "faketcp"
-		for from, to := range map[string]string{exe: "yamabiko.exe", filepath.Join(drivers, "WinDivert.dll"): "WinDivert.dll", filepath.Join(drivers, "WinDivert64.sys"): "WinDivert64.sys"} {
-			b, err := os.ReadFile(from)
-			if err == nil {
-				err = os.WriteFile(filepath.Join(dir, to), b, 0o755)
+		if drivers != "" { // 只有 Windows 需要 WinDivert
+			for from, to := range map[string]string{exe: "yamabiko.exe", filepath.Join(drivers, "WinDivert.dll"): "WinDivert.dll", filepath.Join(drivers, "WinDivert64.sys"): "WinDivert64.sys"} {
+				b, err := os.ReadFile(from)
+				if err == nil {
+					err = os.WriteFile(filepath.Join(dir, to), b, 0o755)
+				}
+				if err != nil {
+					return err
+				}
 			}
-			if err != nil {
-				return err
-			}
+			exe = filepath.Join(dir, "yamabiko.exe")
 		}
-		exe = filepath.Join(dir, "yamabiko.exe")
 	} else {
 		p, err := forward(ctx, card, server)
 		if err != nil {
@@ -81,7 +83,8 @@ func startYamabiko(ctx context.Context, home string, card nic, n *node) error {
 	if more, ok := n.tsubasa.User.Password(); ok {
 		password += ":" + more
 	}
-	cmd := exec.CommandContext(ctx, exe, "-config", file)
+	// 控制套接字相对于配置文件定位。用相对路径，避免超过 macOS 的 103 字节限制。
+	cmd := exec.CommandContext(ctx, exe, "-config", filepath.Base(file))
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "TSUBASA_PASSWORD="+password) // 密码不写进文件
 	n.addr = local(ports[0])
