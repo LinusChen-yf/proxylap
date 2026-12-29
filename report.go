@@ -21,6 +21,7 @@ import (
 type row struct {
 	Node  *node
 	Score float64
+	Out   int     // 第几轮后被淘汰，0 是测满了
 	Sites []stats // 每个网站一个
 	raw   [][]sample
 }
@@ -28,7 +29,6 @@ type row struct {
 type report struct {
 	At      time.Time
 	Rounds  int
-	Cut     bool   // 只有前几名测满了全部轮数
 	Browser string // 空的表示只做了请求测试
 	Sites   []site
 	Rows    []row // 按综合评分排好
@@ -40,7 +40,7 @@ type report struct {
 func (b *bench) report() report {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	r := report{At: b.at, Cut: b.cut, Sites: b.sites, MB: float64(b.bytes.Load()) / 1e6}
+	r := report{At: b.at, Sites: b.sites, MB: float64(b.bytes.Load()) / 1e6}
 	if b.browser != nil {
 		r.Browser = b.browser.name
 	}
@@ -58,12 +58,20 @@ func (b *bench) report() report {
 		for _, l := range s {
 			r.Rounds = max(r.Rounds, len(l)) // 提前结束时比原定的少
 		}
-		x := row{Node: n, raw: s}
+		x := row{Node: n, Out: b.out[n], raw: s}
 		x.Sites, x.Score = overall(s)
 		r.Rows = append(r.Rows, x)
 	}
-	slices.SortStableFunc(r.Rows, func(a, b row) int { return cmp.Compare(b.Score, a.Score) })
+	slices.SortStableFunc(r.Rows, func(a, b row) int { return cmp.Or(later(a, b), cmp.Compare(b.Score, a.Score)) })
 	return r
+}
+
+// later 让测得多的排在前面。只测了一两轮的分数靠运气，不能和测满的混着排。
+func later(a, b row) int {
+	if a.Out == 0 || b.Out == 0 {
+		return cmp.Compare(a.Out, b.Out)
+	}
+	return cmp.Compare(b.Out, a.Out)
 }
 
 // save 把结果写成 JSON，带着每一次打开的数据。
@@ -159,7 +167,9 @@ func (r report) siteTable(at, width int) []string {
 		return cell(v, good, fair, fmt.Sprintf("%.2f", v))
 	}
 	rows := slices.Clone(r.Rows)
-	slices.SortStableFunc(rows, func(a, b row) int { return cmp.Compare(b.Sites[at].Score, a.Sites[at].Score) })
+	slices.SortStableFunc(rows, func(a, b row) int {
+		return cmp.Or(later(a, b), cmp.Compare(b.Sites[at].Score, a.Sites[at].Score))
+	})
 	for _, x := range rows {
 		s := x.Sites[at]
 		out = append(out, strings.TrimRight("  "+fit(x.Node.Name, name)+scoreBar(s.Score, size)+"  "+
@@ -198,8 +208,8 @@ func (r report) notes(tab, width int) []string {
 			how = "只做请求测试，分数不能和浏览器测的比"
 		}
 		add(dim, fmt.Sprintf("%s · %d 轮 · %s · 用了 %.0f MB", r.At.Format("2006-01-02 15:04"), r.Rounds, how, r.MB))
-		if r.Cut {
-			add(dim, fmt.Sprintf("节点多，全部测了 %d 轮之后，只有当时的前 %d 名继续测。加上 -all 可以全部测满", trial, finalists))
+		if slices.ContainsFunc(r.Rows, func(x row) bool { return x.Out > 0 }) {
+			add(dim, "节点多，"+cutting(len(r.Rows))+"。没测满的排在后面，分数只作参考。加上 -all 可以全部测满")
 		}
 		for _, n := range r.Skipped {
 			add(dim, "没测 "+n.Name+"："+n.Skip)

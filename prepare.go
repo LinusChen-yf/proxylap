@@ -110,7 +110,7 @@ func choose(ctx context.Context, b *bench) error {
 		m, mb := b.estimate(picked)
 		rounds := fmt.Sprintf("测 %d 轮", b.rounds)
 		if b.cuts(len(picked)) {
-			rounds = fmt.Sprintf("先测 %d 轮，前 %d 名测满 %d 轮", trial, finalists, b.rounds)
+			rounds = fmt.Sprintf("最多测 %d 轮，%s", b.rounds, cutting(len(picked)))
 		}
 		return fmt.Sprintf("选了 %d 个，%s，大约 %s、%.0f MB 流量。按回车开始", len(picked), rounds, minutes(m), mb)
 	}, &picked).Options(options...).Height(min(len(options)+3, 20)).Value(&picked).Validate(func(l []*node) error {

@@ -29,9 +29,9 @@ curl -fsSL https://github.com/LinusChen-yf/proxylap/releases/latest/download/run
 irm https://github.com/LinusChen-yf/proxylap/releases/latest/download/run.ps1 | iex
 ```
 
-按提示粘贴订阅链接，选好节点，按回车开始。节点超过 10 个时，先全部测 2 轮，再只让前 10 名测完剩下的轮数，省时间和流量。默认测 Google、GitHub 和 YouTube。YouTube 测的是首页打开速度，不播放视频。测完用 ← → 切换「总览」和每个网站的数据，按 `q` 退出，结果会留在终端里。再次运行同一行命令时，有新版本才会重新下载。连不上 GitHub 时，直接用以前下载过的版本。
+按提示粘贴订阅链接，选好节点，按回车开始。节点超过 10 个时，第 1 轮后只留前 20 名，第 2 轮后只留前 10 名，省时间和流量。只碰巧失败过一次的节点不会因此被淘汰。没测满的节点排在后面，分数只作参考。默认测 Google、GitHub 和 YouTube。YouTube 测的是首页打开速度，不播放视频。测完用 ← → 切换「总览」和每个网站的数据，按 `q` 退出，结果会留在终端里。再次运行同一行命令时，有新版本才会重新下载。连不上 GitHub 时，直接用以前下载过的版本。
 
-- 支持 Chrome、Chromium、Edge、Brave 和 Vivaldi。优先用支持的默认浏览器，全程在后台运行。macOS 也会从 `/Applications` 和 `~/Applications` 查找。只有 Safari 时可以用 `-no-browser`。
+- 支持 Chrome、Chromium、Edge、Brave 和 Vivaldi。优先用支持的默认浏览器，全程在后台运行，没有窗口，也不碰正在用的浏览器。macOS 也会从 `/Applications` 和 `~/Applications` 查找。只有 Safari 时可以用 `-no-browser`。
 - Linux 上请用普通用户运行。通过 SSH 也能做浏览器测试，无需图形桌面。浏览器不在 `PATH` 里时，用环境变量 `PROXYLAP_BROWSER=/path/to/chrome` 指定可执行文件。
 - 不切换正在用的代理软件的节点，不改系统设置。下载订阅和内核时会读取代理环境变量。Linux 支持 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`。macOS 也支持系统设置里的手动 HTTP、HTTPS 和 SOCKS 代理。
 - 测试流量优先从物理网卡出去。如果提示找不到物理网卡，正在使用的 TUN 可能影响结果。
@@ -59,7 +59,7 @@ irm https://github.com/LinusChen-yf/proxylap/releases/latest/download/run.ps1 | 
 proxylap [选项] [订阅链接]
 
 -rounds 10        测几轮，默认 5
--all              每个节点都测满，不中途只留前 10 名
+-all              每个节点都测满，中途不淘汰
 -node 香港        只测名字里带「香港」的节点
 -url example.com  另外测这个网址，可以写多次
 -no-browser       不用浏览器，只下载网页本身。分数不能和浏览器测的比

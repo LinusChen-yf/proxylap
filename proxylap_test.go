@@ -240,8 +240,13 @@ func TestRemember(t *testing.T) {
 	if got := string(remember(state, true)); got != `{"net":{"http_server_properties":{"servers":[{"server":"https://a"}],"version":5}}}` {
 		t.Errorf("整理成了 %s", got)
 	}
-	if got := remember(state, false); string(got) != string(state) {
-		t.Errorf("UDP 不能用时不该改：%s", got)
+	state = []byte(`{"net":{"http_server_properties":{"servers":[{"server":"https://a"},{"alternative_service":[{"port":443}],"anonymization":["x",false,0],"server":"https://b"}],"version":5}}}`)
+	got := string(remember(state, false))
+	if strings.Count(got, `"broken_count"`) != 1 || !strings.Contains(got, `{"broken_alternative_services":[{"anonymization":["x",false,0],"broken_count":1,`) || !strings.Contains(got, `"host":"b","port":443,"protocol_str":"quic"}]`) {
+		t.Errorf("UDP 不能用时整理成了 %s", got)
+	}
+	if got := string(remember([]byte("坏的"), false)); got != "坏的" {
+		t.Errorf("看不懂的内容不该改：%s", got)
 	}
 }
 

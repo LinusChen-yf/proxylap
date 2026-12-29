@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -112,8 +114,8 @@ func TestBench(t *testing.T) {
 			t.Errorf("%s 排在第 %d", x.Node.Name, i+1)
 		}
 	}
-	if full != finalists || !r.Cut || r.Rounds != b.rounds || b.passed != b.total || b.total != 15*trial+finalists*2 {
-		t.Errorf("测满的有 %d 个，淘汰过：%v，进度 %d/%d", full, r.Cut, b.passed, b.total)
+	if full != finalists || len(b.out) != 5 || r.Rounds != b.rounds || b.passed != b.total || b.total != 15*trial+finalists*2 {
+		t.Errorf("测满的有 %d 个，淘汰了 %d 个，进度 %d/%d", full, len(b.out), b.passed, b.total)
 	}
 
 	file := filepath.Join(t.TempDir(), "结果.json")
@@ -169,7 +171,7 @@ func TestEstimate(t *testing.T) {
 	}
 	b := &bench{sites: defaultSites, rounds: 5, browser: &browser{}, full: true}
 	one, mb := b.estimate(list(1, 1))
-	if math.Abs(one-3*6*9.5/60) > .01 || mb != 36 {
+	if math.Abs(one-3*(4.5+5*8)/60) > .01 || mb != 36 {
 		t.Errorf("一个节点要 %.2f 分钟、%.0f MB", one, mb)
 	}
 	if m, _ := b.estimate(list(20, 1)); math.Abs(m-20*one) > .01 {
@@ -179,7 +181,7 @@ func TestEstimate(t *testing.T) {
 		t.Errorf("20 台服务器要 %.1f 分钟", m)
 	}
 	b.full = false
-	if _, mb := b.estimate(list(100, 100)); mb != (100*3+10*3)*3*2 {
+	if _, mb := b.estimate(list(100, 100)); mb != (100+100+20+10*3)*3*2 {
 		t.Errorf("中途淘汰时要 %.0f MB", mb)
 	}
 	if m, mb := b.estimate(nil); m != 0 || mb != 0 {
@@ -266,8 +268,49 @@ func TestProgressView(t *testing.T) {
 	b.enter(3, "", finalists)
 	b.began, b.total, b.passed = time.Now().Add(-10*time.Minute), 100, 50
 	see("第 3/5 轮", "50%", "大约还要 10 分钟")
-	r := report{Cut: true, Sites: defaultSites}
-	if notes := ansi.Strip(strings.Join(r.notes(0, 200), "\n")); !strings.Contains(notes, "前 10 名继续测") {
+	r := report{Sites: defaultSites, Rows: slices.Repeat([]row{{Node: &node{}, Out: 1}}, 12)}
+	if notes := ansi.Strip(strings.Join(r.notes(0, 200), "\n")); !strings.Contains(notes, "节点多，第 2 轮后留前 10 名。") {
 		t.Errorf("没有说明只测满了前几名：%s", notes)
+	}
+}
+
+// TestCut 确认节点多时每一轮留下几个，以及谁先被淘汰。
+func TestCut(t *testing.T) {
+	b := &bench{rounds: 5}
+	for nodes, want := range map[int][]int{10: {10, 10, 10, 10, 10}, 15: {15, 15, 10, 10, 10}, 100: {100, 20, 10, 10, 10}} {
+		if got := b.field(nodes); !slices.Equal(got, want) {
+			t.Errorf("%d 个节点每轮测 %v 个", nodes, got)
+		}
+	}
+	b.rounds = 2 // 本来就只测两轮，不用淘汰
+	if got := b.field(100); !slices.Equal(got, []int{100, 100}) {
+		t.Errorf("只测两轮时每轮测 %v 个", got)
+	}
+
+	ok := func(see float64) load { return load{OK: true, See: see, Full: 3 * see} }
+	fine := sample{ok(.5), ok(.3)}
+	unlucky, broken, slower := newNode("碰巧失败一次", ""), newNode("失败两次", ""), newNode("慢一点", "")
+	b.out = map[*node]int{}
+	b.samples = map[*node][][]sample{
+		unlucky: {{{load{}, ok(.3)}}, {fine}, {fine}},
+		broken:  {{{load{}, load{}}}, {fine}, {fine}},
+		slower:  {{{ok(1), ok(.6)}}, {{ok(1), ok(.6)}}, {{ok(1), ok(.6)}}},
+	}
+	live := b.best([]*node{broken, slower, unlucky}, 2, 1)
+	if live[0] != unlucky || live[1] != slower || len(b.out) != 1 || b.out[broken] != 1 {
+		t.Errorf("留下了 %s 和 %s，淘汰了 %v", live[0].Name, live[1].Name, b.out)
+	}
+	if _, s := overall(b.samples[unlucky]); s > promise(b.samples[unlucky])-10 {
+		t.Errorf("最后的评分没有算上那次失败：%.0f", s)
+	}
+
+	rows := []row{{Out: 1, Score: 99}, {Out: 2, Score: 60}, {Score: 50}, {Score: 70}, {Out: 2, Score: 80}}
+	slices.SortStableFunc(rows, func(a, b row) int { return cmp.Or(later(a, b), cmp.Compare(b.Score, a.Score)) })
+	var got []float64
+	for _, x := range rows {
+		got = append(got, x.Score)
+	}
+	if !slices.Equal(got, []float64{70, 50, 80, 60, 99}) {
+		t.Errorf("排成了 %v", got)
 	}
 }

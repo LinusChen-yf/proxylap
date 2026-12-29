@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,18 +27,40 @@ type browser struct {
 	name  string
 	dir   string // 临时文件夹
 	hosts *hostList
+	agent string   // 向网站自报的名字，和平时用的浏览器一样
 	extra []string // 测试时另加的启动参数
+}
+
+// page 是要打开的一个网页。
+type page struct {
+	url  string
+	wait bool // 加载完以后，再等首屏的主要内容画完
+}
+
+// identify 问出浏览器平时自报的名字。后台运行时它会改叫 HeadlessChrome，
+// 有些网站（例如 x.com）看到就拒绝，和节点好不好没有关系。
+func (b *browser) identify(ctx context.Context) error {
+	_, err := b.session(ctx, &node{}, nil, []string{"--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"}, func(c *cdp) {
+		var v struct{ UserAgent string }
+		c.call(ctx, "", "Browser.getVersion", nil, &v)
+		b.agent = strings.ReplaceAll(v.UserAgent, "Headless", "")
+	})
+	return err
 }
 
 // discover 打开一遍网页，收集它们用到的域名。这一次让浏览器走 SOCKS5，什么域名都能加载。
 func (b *browser) discover(ctx context.Context, n *node, urls []string) error {
-	_, err := b.session(ctx, n, urls, []string{"--proxy-server=socks5://" + n.addr}, func() {})
+	var pages []page
+	for _, u := range urls {
+		pages = append(pages, page{u, true})
+	}
+	_, err := b.session(ctx, n, pages, []string{"--proxy-server=socks5://" + n.addr}, func(*cdp) {})
 	n.state = nil
 	return err
 }
 
-// visit 开一个全新的浏览器，依次在新标签里打开 urls。浏览器以为自己在直接上网。
-func (b *browser) visit(ctx context.Context, s *slot, n *node, urls []string) ([]load, error) {
+// visit 开一个全新的浏览器，依次在新标签里打开 pages。浏览器以为自己在直接上网。
+func (b *browser) visit(ctx context.Context, s *slot, n *node, pages []page) ([]load, error) {
 	var rules strings.Builder
 	for _, h := range b.hosts.all() {
 		p, err := s.port(h)
@@ -48,12 +71,12 @@ func (b *browser) visit(ctx context.Context, s *slot, n *node, urls []string) ([
 	}
 	s.use(ctx, n)
 	defer s.use(ctx, nil)
-	return b.session(ctx, n, urls, []string{"--no-proxy-server", "--host-resolver-rules=" + rules.String() + "MAP * ~NOTFOUND"}, func() { s.open.Store(true) })
+	return b.session(ctx, n, pages, []string{"--no-proxy-server", "--host-resolver-rules=" + rules.String() + "MAP * ~NOTFOUND"}, func(*cdp) { s.open.Store(true) })
 }
 
-// session 开一个无头浏览器打开 urls，准备好时调用 begin。
+// session 开一个无头浏览器打开 pages，准备好时调用 begin。
 // 返回错误表示浏览器本身出了问题，和节点无关。
-func (b *browser) session(ctx context.Context, n *node, urls []string, network []string, begin func()) ([]load, error) {
+func (b *browser) session(ctx context.Context, n *node, pages []page, network []string, begin func(*cdp)) ([]load, error) {
 	dir, err := os.MkdirTemp(b.dir, "browser")
 	if err != nil {
 		return nil, err
@@ -73,6 +96,9 @@ func (b *browser) session(ctx context.Context, n *node, urls []string, network [
 		network = append(network, "--use-mock-keychain") // 临时资料不访问用户的登录钥匙串
 	} else if runtime.GOOS == "linux" {
 		network = append(network, "--password-store=basic") // 无桌面的机器也能用临时资料
+	}
+	if b.agent != "" {
+		network = append(network, "--user-agent="+b.agent)
 	}
 	network = append(network, b.extra...)
 	cmd := exec.CommandContext(ctx, b.exe, append(network, "--headless=new", "--user-data-dir="+dir, "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check",
@@ -116,10 +142,10 @@ func (b *browser) session(ctx context.Context, n *node, urls []string, network [
 	defer stop()
 	go c.read(reading)
 	pause(ctx, time.Second) // 等浏览器自己启动时的动作做完
-	begin()
+	begin(c)
 	var loads []load
-	for _, u := range urls {
-		l, err := c.open(ctx, b.hosts, u)
+	for _, p := range pages {
+		l, err := c.open(ctx, b.hosts, p)
 		if err != nil {
 			cmd.Process.Kill()
 			return nil, err
@@ -133,17 +159,36 @@ func (b *browser) session(ctx context.Context, n *node, urls []string, network [
 }
 
 // remember 整理浏览器记住的内容。UDP 能用的节点，偶然一次没连好不该让后面每轮都不用 HTTP/3；
-// UDP 不能用的节点保留「不可用」的记录，平时用的浏览器也是这样直接走 TCP 的。
+// UDP 不能用的节点，把支持 HTTP/3 的网站都记成「走不通」，平时用的浏览器也是这样直接走 TCP 的。
+// 浏览器自己要试过、等到超时才会记，而且几分钟后又会再试，每次再试都让节点显得慢一点。
 func remember(state []byte, udp bool) []byte {
 	var doc struct {
 		Net struct {
 			Props map[string]any `json:"http_server_properties"`
 		} `json:"net"`
 	}
-	if !udp || json.Unmarshal(state, &doc) != nil || doc.Net.Props == nil {
+	if json.Unmarshal(state, &doc) != nil || doc.Net.Props == nil {
 		return state
 	}
-	delete(doc.Net.Props, "broken_alternative_services")
+	const key = "broken_alternative_services"
+	delete(doc.Net.Props, key)
+	if !udp {
+		var broken []object
+		until := strconv.FormatInt(time.Now().Add(24*time.Hour).Unix(), 10)
+		servers, _ := doc.Net.Props["servers"].([]any)
+		for _, x := range servers {
+			s, _ := x.(map[string]any)
+			address, _ := s["server"].(string)
+			u, err := url.Parse(address)
+			if s["alternative_service"] == nil || err != nil {
+				continue
+			}
+			broken = append(broken, object{"anonymization": s["anonymization"], "broken_count": 1, "broken_until": until, "host": u.Hostname(), "port": 443, "protocol_str": "quic"})
+		}
+		if broken != nil {
+			doc.Net.Props[key] = broken
+		}
+	}
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return state
@@ -176,7 +221,7 @@ const lcp=await new Promise(q=>{let v=0;new PerformanceObserver(l=>{for(const e 
 return{fcp:performance.getEntriesByName('first-contentful-paint')[0]?.startTime??0,lcp,load:n.loadEventEnd,status:n.responseStatus}})()`
 
 // open 在新标签里打开一个网页，量好时间再关掉标签。
-func (c *cdp) open(ctx context.Context, hosts *hostList, address string) (load, error) {
+func (c *cdp) open(ctx context.Context, hosts *hostList, p page) (load, error) {
 	var target struct{ TargetID string }
 	var attached struct{ SessionID string }
 	if err := c.call(ctx, "", "Target.createTarget", object{"url": "about:blank"}, &target); err != nil {
@@ -194,7 +239,7 @@ func (c *cdp) open(ctx context.Context, hosts *hostList, address string) (load, 
 	}
 	var nav struct{ ErrorText string }
 	start := time.Now()
-	if err := c.call(ctx, tab, "Page.navigate", object{"url": address}, &nav); err != nil && ctx.Err() != nil {
+	if err := c.call(ctx, tab, "Page.navigate", object{"url": p.url}, &nav); err != nil && ctx.Err() != nil {
 		return load{}, ctx.Err()
 	}
 	loaded := false
@@ -202,7 +247,9 @@ func (c *cdp) open(ctx context.Context, hosts *hostList, address string) (load, 
 		pause(ctx, 25*time.Millisecond)
 		loaded = slices.ContainsFunc(c.seen(tab), func(e event) bool { return e.Method == "Page.loadEventFired" })
 	}
-	c.settle(ctx, tab)
+	if p.wait {
+		c.settle(ctx, tab)
+	}
 	var got struct {
 		Result struct {
 			Value struct{ FCP, LCP, Load, Status float64 }

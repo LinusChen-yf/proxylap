@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -172,7 +173,7 @@ func parseOptions(args []string) (*options, error) {
 	o := &options{}
 	f := flag.NewFlagSet("proxylap", flag.ExitOnError)
 	f.IntVar(&o.rounds, "rounds", 5, "测几`轮`")
-	f.BoolVar(&o.all, "all", false, fmt.Sprintf("每个节点都测满。不加时，节点超过 %d 个就先测 %d 轮，再只测前 %d 名", finalists, trial, finalists))
+	f.BoolVar(&o.all, "all", false, fmt.Sprintf("每个节点都测满。不加时，节点超过 %d 个就先淘汰一些：%s", finalists, cutting(math.MaxInt)))
 	f.StringVar(&o.filter, "node", "", "只测名字里带这个`字`的节点")
 	f.Func("url", "另外测这个`网址`，可以写多次", func(s string) error { o.urls = append(o.urls, s); return nil })
 	f.StringVar(&o.json, "json", "", "把结果另存成这个 JSON `文件`")

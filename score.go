@@ -12,7 +12,7 @@ const limit = 20.0
 type load struct {
 	OK     bool    `json:"ok"`
 	See    float64 `json:"see"`  // 看到内容（FCP）
-	Full   float64 `json:"full"` // 加载完（load 和首屏最大内容里较晚的）
+	Full   float64 `json:"full"` // 加载完（load 和首屏最大内容里较晚的，再次打开时不等后者）
 	Proto  string  `json:"proto,omitempty"`
 	Reused bool    `json:"reused,omitempty"`
 	Err    string  `json:"err,omitempty"`
@@ -53,39 +53,69 @@ func slow(times []float64) float64 {
 
 func summarize(samples []sample) stats {
 	var s stats
-	var first, again float64
-	var full []float64
+	var first, again []load
 	var firstOK, againOK int
 	for _, x := range samples {
 		s.Loads += 2
 		if x.First.OK {
 			firstOK++
 			s.First += x.First.See
-			first += x.First.See
-			full = append(full, x.First.Full)
 		} else {
 			s.Failed++
-			first += limit
-			full = append(full, limit)
 		}
 		if x.Again.OK {
 			againOK++
 			s.Again += x.Again.See
-			again += x.Again.See
 		} else {
 			s.Failed++
-			again += limit
 		}
+		first, again = append(first, x.First), append(again, x.Again)
 	}
-	n := float64(len(samples))
-	if n == 0 {
+	if len(samples) == 0 {
 		return s
 	}
 	s.First /= float64(max(1, firstOK))
 	s.Again /= float64(max(1, againOK))
+	full := waits(first, func(l load) float64 { return l.Full })
 	s.Slow, s.Slowest = slow(full), slices.Max(full)
-	s.Score = .5*points(first/n, .3, 6) + .25*points(again/n, .2, 3) + .25*points(s.Slow, 1, 20)
+	s.Score = rate(first, again)
 	return s
+}
+
+// rate 是一个网站的评分。缺了首次或再次打开时，只按有的那部分算。
+func rate(first, again []load) float64 {
+	see := func(l load) float64 { return l.See }
+	var sum, weight float64
+	if len(first) > 0 {
+		sum += .5*points(mean(waits(first, see)), .3, 6) + .25*points(slow(waits(first, func(l load) float64 { return l.Full })), 1, 20)
+		weight += .75
+	}
+	if len(again) > 0 {
+		sum += .25 * points(mean(waits(again, see)), .2, 3)
+		weight += .25
+	}
+	return sum / weight
+}
+
+// waits 取出每次打开的用时，失败按 limit 算。
+func waits(loads []load, of func(load) float64) []float64 {
+	var l []float64
+	for _, x := range loads {
+		if x.OK {
+			l = append(l, of(x))
+		} else {
+			l = append(l, limit)
+		}
+	}
+	return l
+}
+
+func mean(l []float64) float64 {
+	sum := 0.0
+	for _, x := range l {
+		sum += x
+	}
+	return sum / float64(len(l))
 }
 
 // overall 是一个节点在每个网站上的成绩和综合评分。
@@ -96,4 +126,26 @@ func overall(sites [][]sample) (all []stats, score float64) {
 		score += s.Score / float64(len(sites))
 	}
 	return all, score
+}
+
+// promise 是决定要不要继续测这个节点时用的分数。才测了一两轮，一次失败会扣掉很多分，
+// 但可能只是碰巧，所以一共只失败过一次时不算那一次。最后的评分照样算。
+func promise(sites [][]sample) float64 {
+	failed, score := 0, 0.0
+	bad := func(l load) bool { return !l.OK }
+	for _, l := range sites {
+		var first, again []load
+		for _, x := range l {
+			first, again = append(first, x.First), append(again, x.Again)
+		}
+		first, again = slices.DeleteFunc(first, bad), slices.DeleteFunc(again, bad)
+		failed += 2*len(l) - len(first) - len(again)
+		if len(first)+len(again) > 0 {
+			score += rate(first, again) / float64(len(sites))
+		}
+	}
+	if failed > 1 {
+		_, score = overall(sites)
+	}
+	return score
 }
