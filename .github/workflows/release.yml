@@ -24,22 +24,13 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
-
-  # 用真的浏览器和 mihomo 再测一遍。要下载东西，偶尔会因为网络失败，所以不挡住发布
-  real:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      PROXYLAP_REAL: 1
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - run: go test -run Real -v .
+      # 要下载 mihomo，偶尔会因为网络失败，所以只留下提示，不挡住发布。
+      # 和上面共用一台机器，macOS 的机器经常要排很久
+      - name: 用真的浏览器和 mihomo 再测一遍
+        continue-on-error: true
+        env:
+          PROXYLAP_REAL: 1
+        run: go test -run Real -timeout 5m -v .
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
