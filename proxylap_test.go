@@ -3,18 +3,15 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
-	"net/netip"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"gopkg.in/yaml.v3"
 )
 
@@ -86,8 +83,8 @@ func TestParseSite(t *testing.T) {
 }
 
 func TestDefaultSites(t *testing.T) {
-	want := []site{{"Google", "https://www.google.com/"}, {"GitHub", "https://github.com/cli/cli"}, {"YouTube", "https://www.youtube.com/"}}
-	for _, urls := range [][]string{nil, {"www.youtube.com", "https://www.youtube.com/"}} {
+	want := []site{{"Google", "https://www.google.com/"}, {"GitHub", "https://github.com/cli/cli"}, {"X", "https://x.com/"}, {"Telegram", "https://web.telegram.org/"}, {"Instagram", "https://www.instagram.com/"}}
+	for _, urls := range [][]string{nil, {"www.instagram.com", "https://x.com/"}} {
 		got, err := (&options{urls: urls}).sites()
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("加测 %v 后的网站是 %v，错误 %v", urls, got, err)
@@ -95,158 +92,49 @@ func TestDefaultSites(t *testing.T) {
 	}
 }
 
-func TestScore(t *testing.T) {
-	good := sample{load{OK: true, See: .3, Full: 1}, load{OK: true, See: .2, Full: .5}}
-	bad := sample{load{Err: "超时"}, load{OK: true, See: .2, Full: .5}}
-	if s := summarize([]sample{good, good}); s.Score < 99.9 || s.Failed != 0 {
-		t.Errorf("满分的节点得了 %+v", s)
-	}
-	// 一半首次打不开：首次平均 10.15 秒是 0 分，再次打开是满的 25 分，偏慢时 17.9 秒还有不到 1 分
-	if s := summarize([]sample{good, bad}); s.Score < 25.5 || s.Score > 26 || s.Failed != 1 || s.Slowest != limit || s.First != .3 {
-		t.Errorf("有失败的节点得了 %+v", s)
-	}
-	if s := summarize([]sample{{load{}, load{}}}); s.Score != 0 || s.Failed != 2 {
-		t.Errorf("全部失败的节点得了 %+v", s)
-	}
-}
-
 func TestTableFits(t *testing.T) {
 	pickColors(true)
-	r := report{Sites: defaultSites, Rounds: 5, Browser: "Google Chrome"}
+	r := report{Sites: defaultSites, Rounds: 5}
 	for _, n := range []string{"节点甲", "名字特别特别特别特别特别特别特别特别特别特别长的节点", "🏳️ 节点乙"} {
-		s := summarize([]sample{{load{OK: true, See: 1, Full: 19.99}, load{Err: "超时"}}})
+		s := summarize([]load{{OK: true, Latency: 19.99, Full: 19.99}, {Err: "超时"}})
 		r.Rows = append(r.Rows, row{Node: &node{Name: n}, Score: s.Score, Sites: slices.Repeat([]stats{s}, len(r.Sites))})
 	}
-	for _, width := range []int{80, 100, 200} {
-		for tab := range len(r.Sites) + 1 {
-			for _, l := range append(r.table(tab, width), r.notes(tab, width)...) {
-				if w := lipgloss.Width(l); w > width {
-					t.Errorf("终端宽 %d，第 %d 个标签有一行宽 %d：%s", width, tab, w, l)
+	fits := func(tabs int) {
+		t.Helper()
+		if got := len(r.tabs()); got != tabs {
+			t.Fatalf("有 %d 个标签", got)
+		}
+		for _, width := range []int{80, 100, 200} {
+			for tab := range r.tabs() {
+				for _, l := range append(r.table(tab, width), r.notes(tab, width)...) {
+					if w := lipgloss.Width(l); w > width {
+						t.Errorf("终端宽 %d，第 %d 个标签有一行宽 %d：%s", width, tab, w, l)
+					}
 				}
 			}
 		}
 	}
+	fits(6)
+	if line := ansi.Strip(r.table(1, 100)[1]); !strings.Contains(line, "19990 ms") || !strings.Contains(line, "超时") {
+		t.Errorf("有一次失败的节点显示成了 %q", line)
+	}
+	// 选了测速时多一个标签
+	r.Rows[0].Speed = &speed{OK: true, Mbps: 123.4, Stall: 1.25, MB: 500}
+	r.Rows[1].Speed = &speed{Err: "连不上"}
+	r.Rows[2].Speed = &speed{Err: "测速网站拒绝了（429）", status: 429}
+	fits(7)
 }
 
-// fakeSocks 是一个最小的 SOCKS5 服务，把 TCP 和 UDP 都原样送回去，前面加上目标地址。
-func fakeSocks(t *testing.T) string {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	serve := func(c net.Conn) {
-		defer c.Close()
-		b := make([]byte, 512)
-		io.ReadFull(c, b[:2])
-		io.ReadFull(c, b[2:2+b[1]])
-		c.Write([]byte{5, 0})
-		io.ReadFull(c, b[:4])
-		cmd := b[1]
-		switch b[3] {
-		case 1:
-			io.ReadFull(c, b[:6])
-		case 3:
-			io.ReadFull(c, b[:1])
-			n := int(b[0])
-			io.ReadFull(c, b[:n+2])
-			b = append(b[:n:n], b[n:]...)
-			if cmd == 1 {
-				c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
-				c.Write([]byte(string(b[:n]) + ":"))
-				io.Copy(c, c)
-				return
+// TestTabBar 确认窗口再窄也看得到当前的标签，也不会超宽。
+func TestTabBar(t *testing.T) {
+	r := report{Sites: append(slices.Clone(defaultSites), site{"example.com", ""}, site{"example.org", ""}), Rows: []row{{Node: &node{}, Speed: &speed{}}}}
+	for _, width := range []int{40, 80, 200} {
+		for i, name := range r.tabs() {
+			line := ansi.Strip((&results{r: r, tab: i, width: width}).bar())
+			if !strings.Contains(line, name) || lipgloss.Width(line) > width {
+				t.Errorf("宽 %d 时切到 %s，标签栏是 %q", width, name, line)
 			}
 		}
-		u, _ := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		defer u.Close()
-		c.Write(binary.BigEndian.AppendUint16([]byte{5, 0, 0, 1, 0, 0, 0, 0}, uint16(u.LocalAddr().(*net.UDPAddr).Port)))
-		go func() {
-			p := make([]byte, 2048)
-			for {
-				n, from, err := u.ReadFromUDP(p)
-				if err != nil {
-					return
-				}
-				u.WriteToUDP(p[:n], from)
-			}
-		}()
-		io.Copy(io.Discard, c)
-	}
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			go serve(c)
-		}
-	}()
-	return l.Addr().String()
-}
-
-func TestSlot(t *testing.T) {
-	n := &node{}
-	n.addr = fakeSocks(t)
-	n.dns.Store("a.example", netip.MustParseAddr("192.0.2.1"))
-	s := &slot{ports: map[string]int{}, bytes: new(atomic.Int64)}
-	port, err := s.port("a.example")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.use(context.Background(), n)
-	tcp := func() string {
-		c, err := net.Dial("tcp", local(port))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(3 * time.Second))
-		c.Write([]byte("hello"))
-		b := make([]byte, 15)
-		got, _ := io.ReadFull(c, b)
-		return string(b[:got])
-	}
-	udp := func(wait time.Duration) string {
-		c, err := net.Dial("udp", local(port))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		c.SetDeadline(time.Now().Add(wait))
-		c.Write([]byte("hello"))
-		b := make([]byte, 100)
-		got, _ := c.Read(b)
-		return string(b[:got])
-	}
-	if a, b := tcp(), udp(300*time.Millisecond); a != "" || b != "" {
-		t.Errorf("还没开始打开网页就放行了：%q %q", a, b)
-	}
-	s.open.Store(true)
-	if got := tcp(); got != "a.example:hello" {
-		t.Errorf("TCP 收到 %q", got)
-	}
-	if got := udp(3 * time.Second); got != "hello" {
-		t.Errorf("UDP 收到 %q", got)
-	}
-	s.use(context.Background(), nil)
-	if got := tcp(); got != "" {
-		t.Errorf("没有节点时收到 %q", got)
-	}
-}
-
-func TestRemember(t *testing.T) {
-	state := []byte(`{"net":{"http_server_properties":{"servers":[{"server":"https://a"}],"broken_alternative_services":[{"host":"a"}],"version":5}}}`)
-	if got := string(remember(state, true)); got != `{"net":{"http_server_properties":{"servers":[{"server":"https://a"}],"version":5}}}` {
-		t.Errorf("整理成了 %s", got)
-	}
-	state = []byte(`{"net":{"http_server_properties":{"servers":[{"server":"https://a"},{"alternative_service":[{"port":443}],"anonymization":["x",false,0],"server":"https://b"}],"version":5}}}`)
-	got := string(remember(state, false))
-	if strings.Count(got, `"broken_count"`) != 1 || !strings.Contains(got, `{"broken_alternative_services":[{"anonymization":["x",false,0],"broken_count":1,`) || !strings.Contains(got, `"host":"b","port":443,"protocol_str":"quic"}]`) {
-		t.Errorf("UDP 不能用时整理成了 %s", got)
-	}
-	if got := string(remember([]byte("坏的"), false)); got != "坏的" {
-		t.Errorf("看不懂的内容不该改：%s", got)
 	}
 }
 

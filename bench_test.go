@@ -75,10 +75,11 @@ func website(t *testing.T, h http.HandlerFunc) string {
 var trustAll = &tls.Config{InsecureSkipVerify: true}
 
 func newNode(name, addr string) *node {
-	n := &node{Name: name, server: name}
-	n.addr = addr
-	return n
+	return &node{Name: name, addr: addr}
 }
+
+// 轮数不多时，两轮以后不再淘汰。
+const trial = 2
 
 // TestBench 完整测一遍：连不上的去掉，不稳定的两轮后淘汰，剩下的测满。
 func TestBench(t *testing.T) {
@@ -125,7 +126,7 @@ func TestBench(t *testing.T) {
 	var got struct {
 		Nodes []struct {
 			Name  string
-			Sites []struct{ Samples []sample }
+			Sites []struct{ Samples []load }
 		}
 		Skipped map[string]string
 	}
@@ -163,64 +164,53 @@ func TestBenchFull(t *testing.T) {
 }
 
 func TestEstimate(t *testing.T) {
-	list := func(count, servers int) (l []*node) {
-		for i := range count {
-			l = append(l, &node{server: fmt.Sprint(i % servers)})
-		}
-		return l
+	// 实测 3 个节点用了 16 秒、7 MB
+	b := &bench{sites: defaultSites, rounds: defaultRounds}
+	if m, mb := b.estimate(make([]*node, 3)); m < .15 || m > .3 || mb < 6 || mb > 9 {
+		t.Errorf("3 个节点要 %.1f 分钟、%.0f MB", m, mb)
 	}
-	b := &bench{sites: defaultSites, rounds: 5, browser: &browser{}, full: true}
-	one, mb := b.estimate(list(1, 1))
-	if math.Abs(one-3*(4.5+5*8)/60) > .01 || mb != 36 {
-		t.Errorf("一个节点要 %.2f 分钟、%.0f MB", one, mb)
+	many := make([]*node, 100)
+	plain, small := b.estimate(many)
+	if want := float64(100+20+10*8) * 5 * .05; math.Abs(small-want) > .1 {
+		t.Errorf("中途淘汰时要 %.0f MB，应该是 %.0f MB", small, want)
 	}
-	if m, _ := b.estimate(list(20, 1)); math.Abs(m-20*one) > .01 {
-		t.Errorf("同一台服务器的 20 个节点要 %.1f 分钟，应该是一个的 20 倍", m)
-	}
-	if m, _ := b.estimate(list(20, 20)); math.Abs(m-20*one/float64(workers())) > .01 {
-		t.Errorf("20 台服务器要 %.1f 分钟", m)
-	}
-	b.full = false
-	if _, mb := b.estimate(list(100, 100)); mb != (100+100+20+10*3)*3*2 {
-		t.Errorf("中途淘汰时要 %.0f MB", mb)
+	b.speedURL = speedURL // 只有最后留下的 10 个测速
+	if m, mb := b.estimate(many); math.Abs(m-plain-10*speedTime.Minutes()) > .01 || math.Abs(mb-small-10*225) > .1 {
+		t.Errorf("加上测速要 %.1f 分钟、%.0f MB，不测要 %.1f 分钟、%.0f MB", m, mb, plain, small)
 	}
 	if m, mb := b.estimate(nil); m != 0 || mb != 0 {
 		t.Errorf("没有节点时要 %v 分钟、%v MB", m, mb)
 	}
 }
 
-// TestScoreRounds 确认同一个节点测多少轮，平均的分数都差不多。
+// TestScoreRounds 确认同一个节点测 10 轮还是更多，平均的分数都差不多。
 func TestScoreRounds(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
-	about := func(middle float64) load {
-		t := middle * math.Exp(.35*r.NormFloat64())
-		return load{OK: true, See: t, Full: 3 * t}
-	}
 	mean := func(rounds int) float64 {
 		sum := 0.0
 		for range 4000 {
-			var l []sample
+			var l []load
 			for range rounds {
-				l = append(l, sample{about(.8), about(.4)})
+				l = append(l, load{OK: true, Full: 1.5 * math.Exp(.35*r.NormFloat64())})
 			}
 			sum += summarize(l).Score
 		}
 		return sum / 4000
 	}
-	base := mean(5)
-	for _, rounds := range []int{2, 3, 10, 50} {
+	base := mean(defaultRounds)
+	for _, rounds := range []int{20, 50} {
 		if s := mean(rounds); math.Abs(s-base) > 1 {
-			t.Errorf("测 %d 轮平均 %.1f 分，测 5 轮平均 %.1f 分", rounds, s, base)
+			t.Errorf("测 %d 轮平均 %.1f 分，默认的轮数平均 %.1f 分", rounds, s, base)
 		}
 	}
 }
 
 func TestOptions(t *testing.T) {
-	o, err := parseOptions([]string{"-rounds", "2", "https://a.example/s", "-node", "香港", "-all", "-y"})
-	if err != nil || o.link != "https://a.example/s" || o.rounds != 2 || o.filter != "香港" || !o.all || !o.yes {
+	o, err := parseOptions([]string{"-rounds", "2", "https://a.example/s", "-node", "香港", "-all", "-node", "日本", "-y", "-speed"})
+	if err != nil || o.link != "https://a.example/s" || o.rounds != 2 || !slices.Equal(o.filters, []string{"香港", "日本"}) || !o.all || !o.yes || !o.speed {
 		t.Errorf("链接后面的选项没有生效：%+v %v", o, err)
 	}
-	if o, err := parseOptions([]string{"version"}); err != nil || o.command != "version" || o.link != "" || o.rounds != 5 {
+	if o, err := parseOptions([]string{"version"}); err != nil || o.command != "version" || o.link != "" || o.rounds != defaultRounds || o.speed {
 		t.Errorf("version 解析成了 %+v %v", o, err)
 	}
 	if _, err := parseOptions([]string{"https://a.example", "https://b.example"}); err == nil {
@@ -264,11 +254,15 @@ func TestProgressView(t *testing.T) {
 	}
 	b.enter(0, "看看哪些节点连得上", 8)
 	see("看看哪些节点连得上", "0/8")
+	b.enter(racing, "单线程测速", 3)
+	see("最后一步", "单线程测速", "0/3")
 	// 淘汰以后每轮的节点变少，进度还是按总次数算
 	b.enter(3, "", finalists)
 	b.began, b.total, b.passed = time.Now().Add(-10*time.Minute), 100, 50
 	see("第 3/5 轮", "50%", "大约还要 10 分钟")
-	r := report{Sites: defaultSites, Rows: slices.Repeat([]row{{Node: &node{}, Out: 1}}, 12)}
+	b.tail = 2 // 后面还要测速
+	see("大约还要 12 分钟")
+	r := report{Sites: defaultSites, Rounds: 5, Rows: slices.Repeat([]row{{Node: &node{}, Out: 1}}, 12)}
 	if notes := ansi.Strip(strings.Join(r.notes(0, 200), "\n")); !strings.Contains(notes, "节点多，第 2 轮后留前 10 名。") {
 		t.Errorf("没有说明只测满了前几名：%s", notes)
 	}
@@ -282,19 +276,22 @@ func TestCut(t *testing.T) {
 			t.Errorf("%d 个节点每轮测 %v 个", nodes, got)
 		}
 	}
+	b.rounds = 20 // 每 2 轮淘汰一次
+	if got := b.field(100); !slices.Equal(got[:6], []int{100, 100, 20, 20, 10, 10}) || got[19] != 10 {
+		t.Errorf("测 20 轮时每轮测 %v 个", got)
+	}
 	b.rounds = 2 // 本来就只测两轮，不用淘汰
 	if got := b.field(100); !slices.Equal(got, []int{100, 100}) {
 		t.Errorf("只测两轮时每轮测 %v 个", got)
 	}
 
-	ok := func(see float64) load { return load{OK: true, See: see, Full: 3 * see} }
-	fine := sample{ok(.5), ok(.3)}
+	ok := func(full float64) load { return load{OK: true, Full: full} }
 	unlucky, broken, slower := newNode("碰巧失败一次", ""), newNode("失败两次", ""), newNode("慢一点", "")
 	b.out = map[*node]int{}
-	b.samples = map[*node][][]sample{
-		unlucky: {{{load{}, ok(.3)}}, {fine}, {fine}},
-		broken:  {{{load{}, load{}}}, {fine}, {fine}},
-		slower:  {{{ok(1), ok(.6)}}, {{ok(1), ok(.6)}}, {{ok(1), ok(.6)}}},
+	b.samples = map[*node][][]load{
+		unlucky: {{{}, ok(1)}, {ok(1), ok(1)}},
+		broken:  {{{}, {}}, {ok(1), ok(1)}},
+		slower:  {{ok(2), ok(2)}, {ok(2), ok(2)}},
 	}
 	live := b.best([]*node{broken, slower, unlucky}, 2, 1)
 	if live[0] != unlucky || live[1] != slower || len(b.out) != 1 || b.out[broken] != 1 {

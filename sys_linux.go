@@ -2,24 +2,18 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"encoding/binary"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"slices"
-	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/sys/unix"
 )
 
-// SSH 意外断开或主进程被强制终止时，内核和浏览器也跟着退出。
+// SSH 意外断开或主进程被强制终止时，内核也跟着退出。
 func childAttrs() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 }
@@ -99,50 +93,6 @@ func (n nic) bind(_, _ string, c syscall.RawConn) error {
 		return err
 	}
 	return result
-}
-
-// 只把桌面设置用于排序，不执行 .desktop 文件里的命令。
-func findBrowser() (path, name string) {
-	if p := os.Getenv("PROXYLAP_BROWSER"); p != "" {
-		if exe, err := exec.LookPath(p); err == nil {
-			return exe, filepath.Base(exe)
-		}
-		return "", ""
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, _ := exec.CommandContext(ctx, "xdg-settings", "get", "default-web-browser").Output()
-	return linuxBrowser(strings.TrimSuffix(strings.TrimSpace(string(out)), ".desktop"))
-}
-
-func linuxBrowser(preferred string) (string, string) {
-	apps := []struct {
-		name     string
-		commands []string
-	}{
-		{"Google Chrome", []string{"google-chrome", "google-chrome-stable"}},
-		{"Chromium", []string{"chromium", "chromium-browser", "/snap/bin/chromium"}},
-		{"Microsoft Edge", []string{"microsoft-edge", "microsoft-edge-stable"}},
-		{"Brave", []string{"brave-browser", "brave", "brave-browser-stable"}},
-		{"Vivaldi", []string{"vivaldi", "vivaldi-stable"}},
-	}
-	var path, name string
-	for _, app := range apps {
-		for _, cmd := range app.commands {
-			exe, err := exec.LookPath(cmd)
-			if err != nil {
-				continue
-			}
-			if slices.Contains(app.commands, preferred) {
-				return exe, app.name
-			}
-			if path == "" {
-				path, name = exe, app.name
-			}
-			break
-		}
-	}
-	return path, name
 }
 
 func linuxProxy() func(*url.URL) (*url.URL, error) {

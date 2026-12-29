@@ -139,24 +139,4 @@ func links() string {
 	}, "\n")
 }
 
-const linkNames, linkServers = "香港 1,香港 1-01,VM 节点,SS A,SS Old,SSR 节点,TR+A,HY,TUIC", "vl.example,vl2.example,vm.example,ss.example,old.example,ssr.example,tr.example,hy.example,2001:db8::1"
-
-func servers(nodes []*node) string {
-	var l []string
-	for _, n := range nodes {
-		l = append(l, n.server)
-	}
-	return strings.Join(l, ",")
-}
-
-func TestFillServers(t *testing.T) {
-	var nodes []*node
-	for name := range strings.SplitSeq(linkNames, ",") {
-		nodes = append(nodes, &node{Name: name, server: name})
-	}
-	nodes = append(nodes, &node{Name: "对不上", server: "对不上"})
-	fillServers(nodes, []byte(links()))
-	if got := servers(nodes); got != linkServers+",对不上" {
-		t.Errorf("服务器是 %s", got)
-	}
-}
+const linkNames = "香港 1,香港 1-01,VM 节点,SS A,SS Old,SSR 节点,TR+A,HY,TUIC"

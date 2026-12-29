@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// tieChildren 让本程序启动的内核和浏览器跟着它一起结束，窗口被直接关掉时也一样。
+// tieChildren 让本程序启动的内核跟着它一起结束，窗口被直接关掉时也一样。
 func tieChildren() error {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -117,36 +117,6 @@ func regString(root registry.Key, path, name string) string {
 	defer k.Close()
 	v, _, _ := k.GetStringValue(name)
 	return v
-}
-
-// 能用同一套方式控制的浏览器，都是 Chromium 内核
-var browsers = map[string]string{"chrome.exe": "Google Chrome", "msedge.exe": "Microsoft Edge", "brave.exe": "Brave", "vivaldi.exe": "Vivaldi", "chromium.exe": "Chromium"}
-
-// findBrowser 先看默认浏览器，不能用就找 Chrome、Edge 和其他的。
-func findBrowser() (path, name string) {
-	const choice = `Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\`
-	var list []string
-	for _, id := range []string{regString(registry.CURRENT_USER, choice+`UserChoiceLatest\ProgId`, "ProgId"), regString(registry.CURRENT_USER, choice+"UserChoice", "ProgId")} {
-		if id != "" {
-			cmd := regString(registry.CLASSES_ROOT, id+`\shell\open\command`, "")
-			if m := regexp.MustCompile(`^"([^"]+)"|^(\S+)`).FindStringSubmatch(cmd); m != nil {
-				list = append(list, m[1]+m[2])
-			}
-		}
-	}
-	for _, exe := range []string{"chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe"} {
-		for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {
-			list = append(list, strings.Trim(regString(root, `SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\`+exe, ""), `"`))
-		}
-	}
-	for _, p := range list {
-		if name := browsers[strings.ToLower(filepath.Base(p))]; name != "" {
-			if _, err := os.Stat(p); err == nil {
-				return p, name
-			}
-		}
-	}
-	return "", ""
 }
 
 // systemProxy 是「设置」里的系统代理。下载订阅和内核时跟着它走。

@@ -55,19 +55,22 @@ func (p *progress) View() tea.View {
 	width := max(20, min(50, p.width-30))
 	var s strings.Builder
 	share := 0.0
-	if b.round == 0 {
-		counted := ""
+	if b.round <= 0 {
+		counted, title := "", "准备中"
+		if b.round == racing {
+			title = "最后一步"
+		}
 		if b.all > 0 {
 			share = float64(b.done) / float64(b.all)
 			counted = fmt.Sprintf("%d/%d", b.done, b.all)
 		}
-		fmt.Fprintf(&s, "\n  %s  %s\n\n  %s  %s\n", bold("准备中"), b.stage, bar(share, width, accent), counted)
+		fmt.Fprintf(&s, "\n  %s  %s\n\n  %s  %s\n", bold(title), b.stage, bar(share, width, accent), counted)
 	} else {
 		passed, total := float64(b.passed), float64(max(1, b.total))
 		share = passed / total
 		left := ""
 		if passed >= float64(min(b.all, 5)) {
-			left = "大约还要 " + minutes(time.Since(b.began).Minutes()/passed*(total-passed))
+			left = "大约还要 " + minutes(time.Since(b.began).Minutes()/passed*(total-passed)+b.tail)
 		}
 		fmt.Fprintf(&s, "\n  %s  第 %d/%d 轮\n\n  %s  %.0f%%  %s\n", bold("正在测试"), b.round, b.rounds, bar(share, width, accent), share*100, left)
 	}
@@ -123,7 +126,7 @@ func watch(ctx context.Context, b *bench, screen bool) error {
 
 // logRounds 每换一轮写一行，直到测完。
 func logRounds(b *bench, done chan struct{}) {
-	shown := -1
+	shown := -2 // 和哪个阶段都不一样
 	for {
 		select {
 		case <-done:
@@ -136,9 +139,12 @@ func logRounds(b *bench, done chan struct{}) {
 		if !started || round == shown {
 			continue
 		}
-		if shown = round; round == 0 {
+		switch shown = round; round {
+		case 0:
 			fmt.Println("准备中…")
-		} else {
+		case racing:
+			fmt.Println("单线程测速…")
+		default:
 			fmt.Printf("第 %d/%d 轮\n", round, b.rounds)
 		}
 	}

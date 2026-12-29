@@ -5,9 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,44 +79,6 @@ func (n nic) bind(network, _ string, c syscall.RawConn) error {
 		return err
 	}
 	return result
-}
-
-// 从 Launch Services 查询默认浏览器的位置，不打开网页。
-func findBrowser() (path, name string) {
-	const query = `ObjC.import("AppKit");
-		$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.com")).path.js`
-	out, _ := exec.Command("/usr/bin/osascript", "-l", "JavaScript", "-e", query).Output()
-	dirs := []string{"/Applications"}
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(dirs, filepath.Join(home, "Applications"))
-	}
-	return browserIn(strings.TrimSpace(string(out)), dirs)
-}
-
-func browserIn(preferred string, dirs []string) (string, string) {
-	apps := []string{"Google Chrome", "Microsoft Edge", "Brave Browser", "Vivaldi", "Chromium"}
-	check := func(app, name string) string {
-		exe := filepath.Join(app, "Contents", "MacOS", name)
-		if _, err := exec.LookPath(exe); err == nil {
-			return exe
-		}
-		return ""
-	}
-	for _, name := range apps {
-		if filepath.Base(preferred) == name+".app" {
-			if exe := check(preferred, name); exe != "" {
-				return exe, name
-			}
-		}
-	}
-	for _, name := range apps {
-		for _, dir := range dirs {
-			if exe := check(filepath.Join(dir, name+".app"), name); exe != "" {
-				return exe, name
-			}
-		}
-	}
-	return "", ""
 }
 
 // scutil 的代理只用于下载。保留环境变量及 NO_PROXY 的优先级。

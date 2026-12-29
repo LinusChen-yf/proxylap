@@ -125,9 +125,8 @@ func listLinks(ctx context.Context, home string, links []byte) ([]*node, error) 
 		if err == nil && len(r.Proxies) > 0 {
 			var nodes []*node
 			for _, p := range r.Proxies {
-				nodes = append(nodes, &node{Name: p.Name, Kind: strings.ToLower(p.Type), server: p.Name})
+				nodes = append(nodes, &node{Name: p.Name, Kind: strings.ToLower(p.Type)})
 			}
-			fillServers(nodes, links)
 			return nodes, nil
 		}
 		pause(ctx, 200*time.Millisecond)

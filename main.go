@@ -1,4 +1,4 @@
-// proxylap 用真实的浏览器，经订阅里的每个节点打开网页，给节点打分。
+// proxylap 经订阅里的每个节点请求网页、测速，给节点打分。
 package main
 
 import (
@@ -29,7 +29,7 @@ import (
 var web = &http.Client{Transport: &http.Transport{Proxy: systemProxy, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second,
 	DialContext: (&net.Dialer{Timeout: 15 * time.Second}).DialContext}}
 
-const usage = `proxylap：用真实的浏览器测每个节点打开网页的速度
+const usage = `proxylap：测每个节点打开网页的速度
 
   proxylap                 按提示输入订阅链接，开始测试
   proxylap [选项] 订阅链接
@@ -39,12 +39,15 @@ const usage = `proxylap：用真实的浏览器测每个节点打开网页的速
 选项：
 `
 
+// 默认测几轮。
+const defaultRounds = 10
+
 type options struct {
-	command            string // clean 或 version
-	link, filter, json string
-	rounds             int
-	urls               []string
-	yes, plain, all    bool
+	command         string // clean 或 version
+	link, json      string
+	rounds          int
+	filters, urls   []string
+	yes, all, speed bool
 }
 
 func main() {
@@ -88,9 +91,6 @@ func run() error {
 	if mihomoCore.url == "" || yamabikoCore.url == "" {
 		return fmt.Errorf("暂不支持 %s/%s 的内核", runtime.GOOS, runtime.GOARCH)
 	}
-	if runtime.GOOS == "linux" && os.Geteuid() == 0 && !o.plain {
-		return errors.New("请用普通用户运行浏览器测试，或加上 -no-browser 只做请求测试")
-	}
 	if o.json != "" {
 		if err := canSave(o.json); err != nil {
 			return err
@@ -129,14 +129,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	b := &bench{sites: sites, rounds: o.rounds, full: o.all, nodes: pick(sub.nodes, o.filter)}
+	b := &bench{sites: sites, rounds: o.rounds, full: o.all, nodes: pick(sub.nodes, o.filters...)}
 	if err := count(b.nodes); err != nil {
 		return err
 	}
-	if !o.plain {
-		if b.browser, err = openBrowser(ctx, home, sites, asking); err != nil {
+	if asking && !o.speed {
+		if o.speed, err = confirm(ctx, "要测单线程速度吗？（会消耗较大的流量）", "", false); err != nil {
 			return err
 		}
+	}
+	if o.speed {
+		b.speedURL = speedURL
 	}
 	if asking {
 		if err := choose(ctx, b); err != nil {
@@ -172,12 +175,12 @@ func run() error {
 func parseOptions(args []string) (*options, error) {
 	o := &options{}
 	f := flag.NewFlagSet("proxylap", flag.ExitOnError)
-	f.IntVar(&o.rounds, "rounds", 5, "测几`轮`")
-	f.BoolVar(&o.all, "all", false, fmt.Sprintf("每个节点都测满。不加时，节点超过 %d 个就先淘汰一些：%s", finalists, cutting(math.MaxInt)))
-	f.StringVar(&o.filter, "node", "", "只测名字里带这个`字`的节点")
+	f.IntVar(&o.rounds, "rounds", defaultRounds, "测几`轮`")
+	f.BoolVar(&o.speed, "speed", false, "另外测单线程速度，不再询问。会消耗较大的流量")
+	f.BoolVar(&o.all, "all", false, fmt.Sprintf("每个节点都测满。不加时，节点超过 %d 个就先淘汰一些：%s", finalists, cutting(math.MaxInt, defaultRounds)))
+	f.Func("node", "只测名字里带这个`字`的节点，可以写多次", func(s string) error { o.filters = append(o.filters, s); return nil })
 	f.Func("url", "另外测这个`网址`，可以写多次", func(s string) error { o.urls = append(o.urls, s); return nil })
 	f.StringVar(&o.json, "json", "", "把结果另存成这个 JSON `文件`")
-	f.BoolVar(&o.plain, "no-browser", false, "不用浏览器，只做请求测试")
 	f.BoolVar(&o.yes, "y", false, "不提问，全部用默认选项")
 	f.Usage = func() { fmt.Fprint(os.Stderr, usage); f.PrintDefaults() }
 	// flag 遇到第一个不是选项的词就停下。接着解析，不然写在链接后面的选项会被悄悄忽略
@@ -199,7 +202,7 @@ func parseOptions(args []string) (*options, error) {
 
 // ask 问订阅链接和要加测的网站。
 func (o *options) ask(ctx context.Context) error {
-	lipgloss.Println("\n  " + bold(paint(accent, "proxylap")) + paint(dim, "  用真实的浏览器测每个节点打开网页的速度") + "\n")
+	lipgloss.Println("\n  " + bold(paint(accent, "proxylap")) + paint(dim, "  测每个节点打开网页的速度") + "\n")
 	var names []string
 	for _, s := range defaultSites {
 		names = append(names, s.Name)
@@ -267,4 +270,14 @@ func workDir() (string, error) {
 		return os.MkdirTemp("", filepath.Base(d)+"-")
 	}
 	return d, err
+}
+
+// removeAll 删文件夹。内核刚退出时文件可能还占着，多试几次。
+func removeAll(dir string) {
+	for range 10 {
+		if os.RemoveAll(dir) == nil {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }

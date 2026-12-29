@@ -4,7 +4,7 @@ package main
 
 import "golang.org/x/sys/unix"
 
-// 终端关闭时由主程序接收 SIGHUP，通过 context 停掉内核和浏览器。
+// 终端关闭时由主程序接收 SIGHUP，通过 context 停掉内核。
 func tieChildren() error { return nil }
 func ownConsole() bool   { return false }
 

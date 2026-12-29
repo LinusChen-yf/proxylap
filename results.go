@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // results 是测完后的结果界面。
@@ -23,7 +24,7 @@ func (m *results) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = k.Width, k.Height
 	case tea.KeyPressMsg:
-		tabs := len(m.r.Sites) + 1
+		tabs := len(m.r.tabs())
 		switch s := k.String(); s {
 		case "q", "esc", "ctrl+c", "enter":
 			return m, tea.Quit
@@ -54,23 +55,28 @@ func (m *results) room() int {
 	return max(3, m.height-8-len(m.r.notes(m.tab, m.width)))
 }
 
-func (m *results) View() tea.View {
-	var s strings.Builder
-	s.WriteString("\n ")
-	for i := range len(m.r.Sites) + 1 {
-		name := "总览"
-		if i > 0 {
-			name = m.r.Sites[i-1].Name
-		}
+// bar 是标签栏。网站多、放不下时，从左边省掉几个，让当前的标签总能看到。
+func (m *results) bar() string {
+	var tabs []string
+	for i, name := range m.r.tabs() {
 		style := lipgloss.NewStyle().Padding(0, 2)
 		if i == m.tab {
 			style = style.Bold(true).Foreground(lipgloss.Color("#ffffff")).Background(lipgloss.Color("#1f6feb"))
 		} else {
 			style = style.Foreground(dim)
 		}
-		s.WriteString(style.Render(name) + " ")
+		tabs = append(tabs, style.Render(name))
 	}
-	s.WriteString("\n\n")
+	from := 0
+	for from < m.tab && lipgloss.Width(" "+strings.Join(tabs[from:m.tab+1], " ")) > m.width {
+		from++
+	}
+	return ansi.Truncate(" "+strings.Join(tabs[from:], " "), m.width, "")
+}
+
+func (m *results) View() tea.View {
+	var s strings.Builder
+	s.WriteString("\n" + m.bar() + "\n\n")
 	lines := m.r.table(m.tab, m.width)
 	body := lines[1:]
 	end := min(len(body), m.top+m.room())

@@ -26,7 +26,7 @@ jobs:
       - run: go test ./...
       # 要下载 mihomo，偶尔会因为网络失败，所以只留下提示，不挡住发布。
       # 和上面共用一台机器，macOS 的机器经常要排很久
-      - name: 用真的浏览器和 mihomo 再测一遍
+      - name: 用真的 mihomo 再测一遍
         continue-on-error: true
         env:
           PROXYLAP_REAL: 1

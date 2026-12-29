@@ -73,8 +73,8 @@ func ask(ctx context.Context, fields ...huh.Field) error {
 	return huh.NewForm(huh.NewGroup(fields...)).WithKeyMap(k).WithTheme(huh.ThemeFunc(huh.ThemeCharm)).RunWithContext(ctx)
 }
 
-func confirm(ctx context.Context, title, description string) (bool, error) {
-	yes := true
+// confirm 问一个是或否的问题，yes 是默认选中的答案。
+func confirm(ctx context.Context, title, description string, yes bool) (bool, error) {
 	err := ask(ctx, huh.NewConfirm().Title(title).Description(description).Affirmative("是").Negative("否").Value(&yes))
 	return yes, err
 }

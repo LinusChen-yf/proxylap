@@ -4,8 +4,6 @@ import (
 	"encoding/binary"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"syscall"
 	"testing"
 
@@ -45,27 +43,6 @@ func TestLinuxDefaultNIC(t *testing.T) {
 		route(unix.AF_INET, unix.RT_TABLE_MAIN, 0, 3, 20))
 	if n, ok := defaultNIC(msgs, ifaces); !ok || n != (nic{"eth0", 2}) {
 		t.Fatalf("IPv4 出口是 %v", n)
-	}
-}
-
-func TestLinuxBrowser(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PATH", dir)
-	t.Setenv("PROXYLAP_BROWSER", "")
-	for _, cmd := range []string{"google-chrome-stable", "chromium", "brave-browser"} {
-		if err := os.WriteFile(filepath.Join(dir, cmd), nil, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, name := linuxBrowser("chromium"); name != "Chromium" {
-		t.Fatalf("没有优先用默认浏览器：%s", name)
-	}
-	if _, name := linuxBrowser("firefox"); name != "Google Chrome" {
-		t.Fatalf("没有找到 Chrome：%s", name)
-	}
-	t.Setenv("PROXYLAP_BROWSER", filepath.Join(dir, "brave-browser"))
-	if exe, _ := findBrowser(); exe != os.Getenv("PROXYLAP_BROWSER") {
-		t.Fatalf("没有使用指定路径：%s", exe)
 	}
 }
 

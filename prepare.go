@@ -36,12 +36,17 @@ func loadNodes(ctx context.Context, home, link string) (*subscription, error) {
 	return sub, nil
 }
 
-// pick 留下名字里带 filter 的节点，并标出这台电脑测不了的。
-func pick(nodes []*node, filter string) []*node {
+// pick 留下名字里带任何一个 filter 的节点，并标出这台电脑测不了的。
+func pick(nodes []*node, filters ...string) []*node {
 	_, noFake := fakeTCP()
+	wanted := func(n *node) bool {
+		return len(filters) == 0 || slices.ContainsFunc(filters, func(f string) bool {
+			return strings.Contains(strings.ToLower(n.Name), strings.ToLower(f))
+		})
+	}
 	var l []*node
 	for _, n := range nodes {
-		if !strings.Contains(strings.ToLower(n.Name), strings.ToLower(filter)) {
+		if !wanted(n) {
 			continue
 		}
 		if n.usesFakeTCP() && n.Skip == "" {
@@ -70,26 +75,6 @@ func count(nodes []*node) error {
 	return nil
 }
 
-// openBrowser 找一个能用的浏览器。没有时问用户要不要只做请求测试，同意就返回 nil。
-func openBrowser(ctx context.Context, home string, sites []site, asking bool) (*browser, error) {
-	exe, name := findBrowser()
-	if exe != "" {
-		b := &browser{exe: exe, name: name, dir: home, hosts: newHosts(knownHosts...)}
-		for _, s := range sites {
-			b.hosts.add(s.host())
-		}
-		return b, nil
-	}
-	if !asking {
-		return nil, errors.New("没有找到能用的浏览器。加上 -no-browser 可以只做请求测试")
-	}
-	yes, err := confirm(ctx, "没有找到能用的浏览器，只做请求测试吗？", "支持 Chrome、Edge、Brave 和 Vivaldi。请求测试只下载网页本身，比不出完整的打开速度")
-	if err == nil && !yes {
-		err = context.Canceled
-	}
-	return nil, err
-}
-
 // choose 让用户挑节点，默认全选。
 func choose(ctx context.Context, b *bench) error {
 	var options []huh.Option[*node]
@@ -110,7 +95,7 @@ func choose(ctx context.Context, b *bench) error {
 		m, mb := b.estimate(picked)
 		rounds := fmt.Sprintf("测 %d 轮", b.rounds)
 		if b.cuts(len(picked)) {
-			rounds = fmt.Sprintf("最多测 %d 轮，%s", b.rounds, cutting(len(picked)))
+			rounds = fmt.Sprintf("最多测 %d 轮，%s", b.rounds, cutting(len(picked), b.rounds))
 		}
 		return fmt.Sprintf("选了 %d 个，%s，大约 %s、%.0f MB 流量。按回车开始", len(picked), rounds, minutes(m), mb)
 	}, &picked).Options(options...).Height(min(len(options)+3, 20)).Value(&picked).Validate(func(l []*node) error {
@@ -139,7 +124,7 @@ func prepareCores(ctx context.Context, nodes []*node, asking, yes bool) error {
 		if asking {
 			var err error
 			yes, err = confirm(ctx, fmt.Sprintf("有 %d 个 tsubasa 节点，要下载 yamabiko 来测吗？", len(tsubasa)),
-				fmt.Sprintf("从 GitHub 下载，%d MB，只放在缓存文件夹，不安装。选「否」会跳过这些节点", yamabikoCore.megabytes))
+				fmt.Sprintf("从 GitHub 下载，%d MB，只放在缓存文件夹，不安装。选「否」会跳过这些节点", yamabikoCore.megabytes), true)
 			if err != nil {
 				return err
 			}

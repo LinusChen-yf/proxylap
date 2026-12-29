@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/proxy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -26,10 +26,16 @@ type node struct {
 	raw     *yaml.Node
 	via     string // 要经过的中转（dialer-proxy），节点或分组原来的名字
 	tsubasa *url.URL
-	server  string // 同一台服务器的节点不同时测
+	addr    string // 在本机的 SOCKS5 出口
+}
 
-	exit
-	state []byte // 浏览器记住的「哪些网站支持 HTTP/3」
+// dial 经这个节点连接 addr，域名由节点去查。
+func (n *node) dial(ctx context.Context, _, addr string) (net.Conn, error) {
+	d, err := proxy.SOCKS5("tcp", n.addr, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return d.(proxy.ContextDialer).DialContext(ctx, "tcp", addr)
 }
 
 type subscription struct {
@@ -144,14 +150,14 @@ func parse(body []byte) (*subscription, error) {
 		s := &subscription{dns: doc.DNS, proxies: map[string]*node{}, groups: map[string]object{}}
 		for i := range doc.Proxies {
 			var p struct {
-				Name, Type, Server string
-				Via                string `yaml:"dialer-proxy"`
+				Name, Type string
+				Via        string `yaml:"dialer-proxy"`
 			}
 			raw := flatten(&doc.Proxies[i])
 			if raw == nil || raw.Decode(&p) != nil || p.Name == "" || p.Type == "" {
 				continue
 			}
-			n := &node{Name: p.Name, Kind: p.Type, server: p.Server, raw: raw, via: p.Via}
+			n := &node{Name: p.Name, Kind: p.Type, raw: raw, via: p.Via}
 			s.nodes = append(s.nodes, n)
 			if s.proxies[p.Name] == nil {
 				s.proxies[p.Name] = n
@@ -246,65 +252,12 @@ func flatten(n *yaml.Node) *yaml.Node {
 	return nil
 }
 
-// linkServer 从通用链接里取出节点的名字和服务器。
-func linkServer(link string) (name, server string) {
-	kind, rest, _ := strings.Cut(link, "://")
-	body, name, _ := strings.Cut(rest, "#")
-	if s, err := url.PathUnescape(name); err == nil {
-		name = s
-	}
-	body, _, _ = strings.Cut(body, "?")
-	switch kind {
-	case "vmess": // 常见的写法是一段 base64 的 JSON，也有和 vless 一样的
-		var v struct{ PS, Add string }
-		if text, ok := decode64(body); ok && json.Unmarshal([]byte(text), &v) == nil {
-			return v.PS, v.Add
-		}
-	case "ssr": // 服务器:端口:协议:加密:混淆:密码/?remarks=名字
-		text, _ := decode64(body)
-		text, query, _ := strings.Cut(text, "/?")
-		q, _ := url.ParseQuery(query)
-		name, _ = decode64(q.Get("remarks"))
-		parts := strings.Split(text, ":")
-		return name, strings.Join(parts[:max(0, len(parts)-5)], ":")
-	case "ss": // 旧的写法把服务器也编码进去了
-		if text, ok := decode64(body); ok && !strings.Contains(body, "@") {
-			body = text
-		}
-	}
-	if u, err := url.Parse("x://" + body[strings.LastIndex(body, "@")+1:]); err == nil {
-		server = u.Hostname()
-	}
-	return name, server
-}
-
-var repeated = regexp.MustCompile(`-\d{2,}$`)
-
-// fillServers 给 mihomo 解析出来的节点补上服务器，它自己不说。
-// 两边顺序一样，但 mihomo 会丢掉认不出的链接，给重名的加上「-01」。
-func fillServers(nodes []*node, links []byte) {
-	type entry struct{ name, server string }
-	var list []entry
-	for line := range strings.Lines(string(links)) {
-		name, server := linkServer(strings.TrimSpace(line))
-		list = append(list, entry{name, server})
-	}
-	for _, n := range nodes {
-		for i, e := range list {
-			if e.server != "" && (e.name == n.Name || e.name == repeated.ReplaceAllString(n.Name, "")) {
-				n.server, list = e.server, list[i+1:]
-				break
-			}
-		}
-	}
-}
-
 func parseTsubasa(line string) (*node, error) {
 	u, err := url.Parse(line)
 	if err != nil {
 		return nil, err
 	}
-	n := &node{Name: u.Fragment, Kind: "tsubasa", tsubasa: u, server: u.Hostname()}
+	n := &node{Name: u.Fragment, Kind: "tsubasa", tsubasa: u}
 	if n.Name == "" {
 		n.Name = u.Host
 	}

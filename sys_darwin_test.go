@@ -3,40 +3,11 @@ package main
 import (
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"golang.org/x/net/http/httpproxy"
 )
-
-func TestMacBrowser(t *testing.T) {
-	dirs := []string{t.TempDir(), t.TempDir()}
-	app := func(dir, name string, mode os.FileMode) string {
-		bundle := filepath.Join(dir, name+".app")
-		bin := filepath.Join(bundle, "Contents", "MacOS")
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(bin, name), nil, mode); err != nil {
-			t.Fatal(err)
-		}
-		return bundle
-	}
-	app(dirs[0], "Google Chrome", 0o644)
-	if path, _ := browserIn("", dirs); path != "" {
-		t.Fatalf("选了不可执行的浏览器 %s", path)
-	}
-	app(dirs[1], "Microsoft Edge", 0o755)
-	brave := app(dirs[0], "Brave Browser", 0o755)
-	if _, name := browserIn(brave, dirs); name != "Brave Browser" {
-		t.Fatalf("没有优先用默认浏览器：%s", name)
-	}
-	if _, name := browserIn("/Applications/Safari.app", dirs); name != "Microsoft Edge" {
-		t.Fatalf("没有找到用户安装的 Edge：%s", name)
-	}
-}
 
 func TestMacProxy(t *testing.T) {
 	const settings = `<dictionary> {
