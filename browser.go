@@ -216,9 +216,11 @@ func debugAddress(ctx context.Context, file string, gone chan struct{}) (string,
 }
 
 // measure 在网页里运行，取出浏览器自己记录的时间。
-const measure = `(async()=>{const n=performance.getEntriesByType('navigation')[0];
+// 网页加载完时可能还没来得及画出来，没有画的话最多等 3 秒。
+const measure = `(async()=>{const n=performance.getEntriesByType('navigation')[0],seen=()=>performance.getEntriesByName('first-contentful-paint')[0];
+for(let i=0;i<60&&n.loadEventEnd&&!seen();i++)await new Promise(q=>setTimeout(q,50));
 const lcp=await new Promise(q=>{let v=0;new PerformanceObserver(l=>{for(const e of l.getEntries())v=e.startTime}).observe({type:'largest-contentful-paint',buffered:true});setTimeout(()=>q(v),100)});
-return{fcp:performance.getEntriesByName('first-contentful-paint')[0]?.startTime??0,lcp,load:n.loadEventEnd,status:n.responseStatus}})()`
+return{fcp:seen()?.startTime??0,lcp,load:n.loadEventEnd,status:n.responseStatus}})()`
 
 // open 在新标签里打开一个网页，量好时间再关掉标签。
 func (c *cdp) open(ctx context.Context, hosts *hostList, p page) (load, error) {

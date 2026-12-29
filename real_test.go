@@ -35,19 +35,23 @@ func TestRealBrowser(t *testing.T) {
 			w.WriteHeader(503)
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/late" { // 加载完半秒以后才有内容
+			w.Write([]byte(`<h1 hidden>你好</h1><script>onload=()=>setTimeout(()=>document.querySelector('h1').hidden=false,500)</script>`))
+			return
+		}
 		w.Write([]byte(`<h1>你好</h1><img src="https://img.test/a.png">`))
 	}))
-	sites := []site{{"好", "https://a.test/"}, {"坏", "https://a.test/bad"}}
+	sites := []site{{"好", "https://a.test/"}, {"坏", "https://a.test/bad"}, {"晚", "https://a.test/late"}}
 	b := &bench{sites: sites, rounds: 1, trust: trustAll, nodes: []*node{newNode("甲", addr)},
 		browser: &browser{exe: exe, name: name, dir: t.TempDir(), hosts: newHosts("a.test"), extra: []string{"--ignore-certificate-errors"}}}
 	s := &slot{ports: map[string]int{}, bytes: &b.bytes}
 	if err := b.browser.identify(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := b.visit(t.Context(), s, b.nodes[0], 0); got == nil || !got[0].First.OK || got[0].Again.OK || b.nodes[0].state == nil {
+	if got := b.visit(t.Context(), s, b.nodes[0], 0); got == nil || !got[0].First.OK || !got[2].First.OK || got[0].Again.OK || b.nodes[0].state == nil {
 		t.Fatalf("准备时测成了 %+v，浏览器出错：%v", got, b.broken)
 	}
-	got := b.visit(t.Context(), s, b.nodes[0], 2)
+	got := b.visit(t.Context(), s, b.nodes[0], 3)
 	if got == nil {
 		t.Fatalf("浏览器出错：%v", b.broken)
 	}
@@ -62,6 +66,9 @@ func TestRealBrowser(t *testing.T) {
 	}
 	if x := got[1]; x.First.OK || x.First.Err != "状态 503" {
 		t.Errorf("出错的网页测成了 %+v", x)
+	}
+	if x := got[2]; !x.First.OK || !x.Again.OK || x.Again.See < .4 {
+		t.Errorf("加载完以后才显示内容的网页测成了 %+v", x)
 	}
 	if !slices.Contains(b.browser.hosts.all(), "img.test") {
 		t.Error("没有收集到网页用到的域名")
